@@ -115,6 +115,43 @@ def _slice_topk_labels_for_ulysses(topk_labels: torch.Tensor, pad_size: int) -> 
     return slice_input_tensor(topk_labels, dim=1, padding=False)
 
 
+_VISION_TOWER_ATTRS = ("visual", "vision_tower", "vision_model")
+
+
+def freeze_vision_tower_params(module: torch.nn.Module) -> list[str]:
+    """Freeze vision encoder parameters on a VLM module in place.
+
+    Inspects both top-level attributes (e.g. ``module.visual``) and nested base
+    model attributes (e.g. ``module.model.visual`` in Transformers v5 Qwen-VL
+    models) for standard vision tower names, disabling gradients on all matched
+    submodules.
+
+    Args:
+        module: Loaded PyTorch model instance.
+
+    Returns:
+        List of frozen submodule attribute paths (e.g. ``["model.visual"]``).
+    """
+    frozen_paths: list[str] = []
+    seen_ids: set[int] = set()
+
+    search_roots: list[tuple[str, torch.nn.Module]] = [("", module)]
+    inner_model = getattr(module, "model", None)
+    if isinstance(inner_model, torch.nn.Module):
+        search_roots.append(("model.", inner_model))
+
+    for prefix, root in search_roots:
+        for attr in _VISION_TOWER_ATTRS:
+            submod = getattr(root, attr, None)
+            if isinstance(submod, torch.nn.Module) and id(submod) not in seen_ids:
+                seen_ids.add(id(submod))
+                for param in submod.parameters():
+                    param.requires_grad = False
+                frozen_paths.append(f"{prefix}{attr}")
+
+    return frozen_paths
+
+
 class FSDPEngine(BaseEngine):
     """
     Concrete Engine implementation using PyTorch FullyShardedDataParallel (FSDP).
@@ -351,6 +388,16 @@ class FSDPEngine(BaseEngine):
             # some parameters may not in torch_dtype
             module.to(torch_dtype)
 
+            if getattr(self.engine_config, "freeze_vision_tower", False):
+                frozen_paths = freeze_vision_tower_params(module)
+                if frozen_paths:
+                    logger.info(f"Froze vision tower module(s): {frozen_paths}")
+                else:
+                    logger.warning(
+                        "freeze_vision_tower=True was requested, but no recognized vision tower submodule "
+                        f"({_VISION_TOWER_ATTRS}) was found on {type(module).__name__}."
+                    )
+
             if self.model_config.enable_gradient_checkpointing:
                 module.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         return module
@@ -515,7 +562,8 @@ class FSDPEngine(BaseEngine):
     def _build_optimizer(self, module):
         from verl.workers.config.optimizer import build_optimizer
 
-        optimizer = build_optimizer(module.parameters(), self.optimizer_config)
+        trainable_params = [param for param in module.parameters() if param.requires_grad]
+        optimizer = build_optimizer(trainable_params, self.optimizer_config)
 
         return optimizer
 

@@ -15,6 +15,7 @@
 # limitations under the License.
 """Shared PPO batch computations."""
 
+import inspect
 from typing import Optional
 
 import torch
@@ -208,9 +209,11 @@ def compute_advantage(
             adv_kwargs["index"] = data.non_tensor_batch["uid"]
         if "reward_baselines" in data.batch:  # optional
             adv_kwargs["reward_baselines"] = data.batch["reward_baselines"]
-        # GDPO: pass raw data for per-dimension reward extraction
-        if adv_estimator in (AdvantageEstimator.GDPO, "gdpo"):
+        # Pass raw batch/non_tensor_batch when requested by GDPO or custom registered estimators
+        fn_params = inspect.signature(adv_estimator_fn).parameters
+        if adv_estimator in (AdvantageEstimator.GDPO, "gdpo") or "non_tensor_batch" in fn_params:
             adv_kwargs["non_tensor_batch"] = data.non_tensor_batch
+        if adv_estimator in (AdvantageEstimator.GDPO, "gdpo") or "batch" in fn_params:
             adv_kwargs["batch"] = data.batch
         # Add sum_pi_squared for Optimal Token Baseline
         if adv_estimator in (AdvantageEstimator.OPTIMAL_TOKEN_BASELINE, AdvantageEstimator.TIR_OPTIMAL_TOKEN_BASELINE):

@@ -113,6 +113,7 @@ class EngineConfig(BaseConfig):
         "use_remove_padding",
         "forward_only",
         "param_offload",
+        "freeze_vision_tower",
     }
     # whether to offload param
     param_offload: bool = False
@@ -120,6 +121,8 @@ class EngineConfig(BaseConfig):
     optimizer_offload: bool = False
     # whether the engine is forward only (e.g., ref policy)
     forward_only: bool = False
+    # whether to freeze vision tower parameters during training
+    freeze_vision_tower: bool = False
     # the strategy (backend)
     strategy: str = None
     # model dtype
