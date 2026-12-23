@@ -92,11 +92,29 @@ hf download ReFocus/ReFocus_Data \
         └── test/png/*.png
 ```
 
-### 2.2 模型下载（可选，训练时也会自动下）
+### 2.2 Qwen2.5-VL 模型下载
+
+默认基座模型为 **[Qwen/Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct)**（bf16 权重约 **7.5 GB**；显存充足时也可换 `Qwen/Qwen2.5-VL-7B-Instruct`）。不提前下也会在训练时自动拉取，但建议先下载到本地目录 `~/models/Qwen2.5-VL-3B-Instruct` 方便断点续传和复用：
 
 ```bash
+# 方式 A：Hugging Face 官方 CLI（海外 / 有代理推荐）
+pip install -U "huggingface_hub[cli]"
+mkdir -p ~/models
 hf download Qwen/Qwen2.5-VL-3B-Instruct --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+# （旧版 huggingface_hub 改用：huggingface-cli download Qwen/Qwen2.5-VL-3B-Instruct --local-dir ~/models/Qwen2.5-VL-3B-Instruct）
+
+# 方式 B：HF-Mirror 国内镜像（国内云 GPU 推荐）
+export HF_ENDPOINT=https://hf-mirror.com
+hf download Qwen/Qwen2.5-VL-3B-Instruct --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+
+# 方式 C：ModelScope 魔搭社区（国内高速直连）
+pip install -U modelscope
+modelscope download --model Qwen/Qwen2.5-VL-3B-Instruct --local_dir ~/models/Qwen2.5-VL-3B-Instruct
 ```
+
+下载完成后检查目录（应含 `config.json`、`preprocessor_config.json`、`tokenizer.json`、`model-*.safetensors`），训练时传 `MODEL_PATH=~/models/Qwen2.5-VL-3B-Instruct` 即可。
+
+> 若后续换用 `Qwen2-VL` / `Qwen3-VL`，记得把 `examples/vistool_trainer/configs/chart_vision_tools.yaml` 里 `crop_and_zoom` 的 `coord_space` 从 `pixel` 改为 `norm_1000`。
 
 ### 2.3 转换成 verl V1 Parquet
 

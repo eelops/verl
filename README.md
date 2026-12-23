@@ -1,315 +1,399 @@
 <div align="center">
- 👋 Hi, everyone!
-    verl is a RL training library initiated by <b>ByteDance Seed team</b> and maintained by the verl community.
-    <br>
-    <br>
-</div>
 
-<div align="center">
+<h1>VisTool-RL</h1>
 
-<a href="https://deepwiki.com/verl-project/verl"><img src="https://devin.ai/assets/deepwiki-badge.png" alt="Ask DeepWiki.com" style="height:20px;"></a>
-[![GitHub Repo stars](https://img.shields.io/github/stars/verl-project/verl)](https://github.com/verl-project/verl/stargazers)
-[![Twitter](https://img.shields.io/twitter/follow/verl_project)](https://twitter.com/verl_project)
-<a href="https://join.slack.com/t/verl-project/shared_invite/zt-3c6mc2khw-v0lo6NfDPuFP6OnkrZwfqw"><img src="https://img.shields.io/badge/Slack-verl-blueviolet?logo=slack&amp"></a>
-<a href="https://arxiv.org/pdf/2409.19256"><img src="https://img.shields.io/static/v1?label=EuroSys&message=Paper&color=red"></a>
-[![Documentation](https://img.shields.io/badge/documentation-blue)](https://verl.readthedocs.io/en/latest/)
-<a href="https://raw.githubusercontent.com/eric-haibin-lin/verl-community/refs/heads/main/WeChat.JPG"><img src="https://img.shields.io/badge/微信-green?logo=wechat&amp"></a>
+<h3>基于 verl V1 的多轮「看图工具」强化学习框架（Think with Images）</h3>
 
-</div>
-
-![seed logo](https://github.com/user-attachments/assets/c42e675e-497c-4508-8bb9-093ad4d1f216)
-
-<h1 style="text-align: center;">verl: Volcano Engine Reinforcement Learning for LLMs</h1>
-
-verl is a flexible, efficient and production-ready RL training library for large language models (LLMs).
-
-verl is the open-source version of **[HybridFlow: A Flexible and Efficient RLHF Framework](https://arxiv.org/abs/2409.19256v2)** paper.
-
-verl is flexible and easy to use with:
-
-- **Easy extension of diverse RL algorithms**: The hybrid-controller programming model enables flexible representation and efficient execution of complex post-training dataflows. Build RL dataflows such as GRPO, PPO in a few lines of code.
-
-- **Seamless integration of existing LLM infra with modular APIs**: Decouples computation and data dependencies, enabling seamless integration with existing LLM frameworks, such as FSDP, Megatron-LM, vLLM, SGLang, etc
-
-- **Flexible device mapping**: Supports various placement of models onto different sets of GPUs for efficient resource utilization and scalability across different cluster sizes.
-
-- Ready integration with popular HuggingFace models
-
-verl is fast with:
-
-- **State-of-the-art throughput**: SOTA LLM training and inference engine integrations and SOTA RL throughput.
-
-- **Efficient actor model resharding with 3D-HybridEngine**: Eliminates memory redundancy and significantly reduces communication overhead during transitions between training and generation phases.
-
-<div align="center">
- <img src="https://github.com/verl-project/verl-data/blob/main/images/verl-arch.png?raw=true" width="400" alt="verl-arch.png">
-</div>
-
+<p>
+  <a href="https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct"><img src="https://img.shields.io/badge/Model-Qwen2.5--VL--3B--Instruct-yellow" alt="Model"></a>
+  <a href="https://huggingface.co/datasets/ReFocus/ReFocus_Data"><img src="https://img.shields.io/badge/Dataset-ReFocus%2FReFocus__Data-blue" alt="Dataset"></a>
+  <a href="https://github.com/verl-project/verl"><img src="https://img.shields.io/badge/Framework-verl%20V1%20(FSDP2%20%2B%20vLLM)-purple" alt="Framework"></a>
+  <a href="https://arxiv.org/abs/2501.05452"><img src="https://img.shields.io/badge/Reference-ReFocus%20(ICML%202025)-red" alt="Paper"></a>
+  <img src="https://img.shields.io/badge/CPU%20Tests-23%2F23%20Passing-brightgreen" alt="Tests">
 </p>
 
-## News
-- [2026/11] Mainline PPO training now uses V1 exclusively; the V0 trainer has been removed. Fully async and one-step-off trainers have moved to [verl-recipe](https://github.com/verl-project/verl-recipe), pinned to verl v0.9.1.
-- [2026/08] [verl-vla](https://github.com/verl-project/verl-vla) `v0.1.0` is released: a unified VLA post-training framework for human-in-the-loop data collection, supervised fine-tuning, and reinforcement learning across simulators, real robots, and distributed cloud-edge resources, built on top of verl.
-- [2026/08] [VeRL-Tinker](https://github.com/verl-project/verl-recipe/tree/main/verl_tinker) is released: keep the Tinker Cookbook loop you know, and run SFT, RL, and distillation on verl-managed GPU workers you control; read the blog [here](https://verl-project.github.io/posts/2026-08-11-verl-tinker/).
-- [2026/08] [VeRL-Omni](https://github.com/verl-project/verl-omni) `v0.2.0` is released: faster diffusion RL, rebuilt Qwen3-Omni multimodal training (DPO & GSPO), plus LTX-2.3, Qwen-Image-Edit support and more.
-- [2026/07] [RL-Insight](https://github.com/verl-project/rl-insight) is released: online observability for reinforcement learning training. RL-Insight connects training-side metrics, RL state traces, and service dashboards across distributed rollout and optimization workloads.
-- [2026/06] [verl-SpeCo](https://github.com/verl-project/verl-SpeCo) is pre-released: a co-training framework for speculative decoding across RL training and inference, keeping draft models aligned during training and reusable for accelerated serving, built on top of verl.
-- [2026/05] [uni-agent](https://github.com/verl-project/uni-agent) is released: a unified agent framework to build, run, and train LLM agents at scale, built on top of verl.
-- [2026/05] [VeRL-Omni](https://github.com/verl-project/verl-omni) is pre-released: a unified RL stack for diffusion and omni-modal model post-training built on top of verl. Read the [blog post](https://vllm.ai/blog/2026-05-14-verl-omni) for details.
-- [2026/05] verl's zero-mismatch HuggingFace rollout [vexact](https://github.com/verl-project/vexact) is released: with batch-invariant kernels, shared model definition with FSDP, and out-of-box examples compatible with VeOmni.
-- [2026/04] verl's Megatron backend LoRA and router replay support is showcased at [PyTorch Conference Europe 2026](https://pytorchconferenceeu2026.sched.com/event/2Juce/optimizing-reinforcement-learning-at-trillion-parameter-scale-songlin-jiang-aalto-university-mind-lab).
-- [2026/03] verl is presented at NVIDIA GTC26: [session#1](https://www.nvidia.com/en-us/on-demand/session/gtc26-S81829/), [session#2](https://www.nvidia.com/en-us/on-demand/session/gtc26-S81620/)
-- [2026/01] verl has been migrated to the [verl-project](https://github.com/verl-project)
-- [2026/01] verl first meetup was successfully held in Shanghai on 01/10, hosted by Volcengine and NVIDIA, the slides has been uploaded to [verl-data](https://github.com/verl-project/verl-data).
-- [2026/01] The `recipe` directory has been migrated to a dedicated repository: [verl-recipe](https://github.com/verl-project/verl-recipe) and added as a submodule. See https://github.com/verl-project/verl/pull/4795. It can be used as it was after `git submodule update --init --recursive recipe`. Note that [`transfer_queue`](https://github.com/verl-project/verl/tree/35754944221f189d41bb50f0e9980eb49f860350/verl/experimental/transfer_queue), [`fully_async_policy`](https://github.com/verl-project/verl/tree/1876b06d0a3e4e71e06230be10af14492ca8a75b/verl/experimental/fully_async_policy), [`one_step_off_policy`](https://github.com/verl-project/verl/tree/1876b06d0a3e4e71e06230be10af14492ca8a75b/verl/experimental/one_step_off_policy) and [`vla`](https://github.com/verl-project/verl/tree/6bd13cea3d0644ea08eebd79b069bf21a90842b5/verl/experimental/vla) are kept under [`verl/experimental`](verl/experimental) since they are planned to be merged into the main library. Use them through `verl.experimental.{module}`.
-- [2025/12] [Mind Lab](https://macaron.im/mindlab) successfully used [verl](https://github.com/verl-project/verl) and [Megatron-bridge](https://github.com/NVIDIA-NeMo/Megatron-Bridge) to train GRPO Lora for Trillion-parameter model on 64 H800 - See their [techblog](https://macaron.im/mindlab/research/building-trillion-parameter-reasoning-rl-with-10-gpus).
-- [2025/10] verl is presented in the [PyTorch Conference 2025](https://pytorch.org/event/pytorch-conference-2025/).
-- [2025/08] verl is presented in the [PyTorch Expert Exchange Webinar](https://www.youtube.com/watch?v=Vd79NmmqY3Q&t=2s). [Slides](https://github.com/eric-haibin-lin/verl-community/blob/main/slides/verl_talk_pytorch_2025_08.pdf) available.
-- [2025/07] The [ReTool](https://arxiv.org/pdf/2504.11536) recipe is fully open sourced. [Blog](https://www.notion.so/verl-reTool-recipe-Using-multi-round-conversations-and-code-sandboxing-to-improve-the-math-of-large-23a8b5b7feba80b386b2e5b5e3c1cde0)
-- [2025/07] The first verl meetup will be held at ICML Vancouver on July 16th! Please [join us](https://lu.ma/0ek2nyao) if you are at ICML! (onsite only)
-- [2025/06] verl with Megatron backend enables large MoE models such as [DeepSeek-671B and Qwen3-235B](https://verl.readthedocs.io/en/latest/perf/dpsk.html).
-- [2025/03] [DAPO](https://dapo-sia.github.io/) is the open-sourced SOTA RL algorithm that achieves 50 points on AIME 2024 based on the Qwen2.5-32B pre-trained model, surpassing the previous SOTA achieved by DeepSeek's GRPO (DeepSeek-R1-Zero-Qwen-32B). DAPO's training is fully powered by verl and the reproduction code is available in `recipe/dapo` now.
-<details><summary> more... </summary>
-<ul>
-  <li>[2025/04] [Seed-Thinking-v1.5](https://github.com/ByteDance-Seed/Seed-Thinking-v1.5/blob/main/seed-thinking-v1.5.pdf) tech report is released! Trained with verl, Seed-Thinking-v1.5 achieves 86.7 on AIME 2024, 55.0 on Codeforces and 77.3 on GPQA, demonstrating excellent reasoning abilities in STEM and coding. Beyond reasoning tasks, the method demonstrates notable generalization across diverse domains.</li>
-  <li>[2025/07] verl keynote at [AWS AI Hours Singapore](https://pages.awscloud.com/aws-ai-hours-sg.html#agenda) on 7/8, verl & verl-agent project updates at [Agent for SWE meetup](https://lu.ma/e498qhsi) by LF AI & Data Singapore on 7/11.</li>
-  <li>[2025/06] verl team will provide latest project updates at [PyTorch Day China](https://www.lfasiallc.com/pytorch-day-china/) on June 7th. Meet our dev team in Beijing!</li>
-  <li> [2025/04] [VAPO](https://arxiv.org/pdf/2504.05118) (value-based augmented PPO) paper covers our latest RL method for reasoning models. Trained from Qwen-32B-base model, VAPO achieves 60.4 on AIME 2024, outperforming DAPO-32B.</li>
-  <li>[2025/05] [PF-PPO](https://arxiv.org/abs/2409.06957), accepted to ICML 2025, is now supported in verl! PF-PPO enhances policy learning efficiency and robustness by filtering potentially noisy reward signals and reusing high-quality experiences via a replay buffer.</li>
-  <li>[2025/04] We will give a tutorial about latest post-training techniques and programming guide for verl at [ICLR 2025 Expo](https://iclr.cc/virtual/2025/calendar?filter_events=Expo+Talk+Panel&filter_rooms=), [SCI-FM workshop](https://open-foundation-model.github.io/) and [LMSys afterparty](https://lu.ma/d23nyynm). Talk materials available [here](https://github.com/eric-haibin-lin/verl-community/tree/main/iclr25). </li>
-  <li>[2025/03] verl v0.3.0.post1 is released! See [release note](https://github.com/verl-project/verl/releases/) for details. It achieves [~1.4x speedup](https://tongyx361.github.io/blogs/posts/verl-intro/#/verl-flexible-and-efficient-rl-for-llms) compared to prev versions.</li>
-  <li>[2025/05] verl will be presented at [A2M Shanghai](https://a2m.msup.com.cn/home/?aid=4488&city=shanghai) on 5/16 - 5/17.</li>
-  <li>[2025/05] verl will be presented at [GOSIM x PyTorch Day 2025](https://paris2025.gosim.org/). See you in Paris! </li>
-  <li>[2025/03] We introduced the programming model of verl at the [vLLM Beijing Meetup](https://mp.weixin.qq.com/s/n77GibL2corAtQHtVEAzfg) and [verl intro and updates](https://github.com/eric-haibin-lin/verl-community/blob/main/slides/verl-lmsys-meetup.pdf) at the [SGLang-LMSYS Org Meetup](https://lu.ma/ntjrr7ig) in Sunnyvale mid-March.</li>
-  <li>[2025/03] We will present verl(HybridFlow) at EuroSys 2025. See you in Rotterdam!</li>
-  <li>[2025/02] verl v0.2.0.post2 is released!</li>
-  <li>[2025/02] We presented verl in the <a href="https://lu.ma/ji7atxux">Bytedance/NVIDIA/Anyscale Ray Meetup</a>. See you in San Jose!</li>
-  <li>[2025/01] [Doubao-1.5-pro](https://team.doubao.com/zh/special/doubao_1_5_pro) is released with SOTA-level performance on LLM & VLM. The RL scaling preview model is trained using verl, reaching OpenAI O1-level performance on math benchmarks (70.0 pass@1 on AIME).</li>
-  <li>[2024/12] verl is presented at Ray Forward 2024. Slides available <a href="https://github.com/eric-haibin-lin/verl-community/blob/main/slides/Ray_Forward_2024_%E5%B7%AB%E9%94%A1%E6%96%8C.pdf">here</a></li>
-  <li>[2024/12] The team presented <a href="https://neurips.cc/Expo/Conferences/2024/workshop/100677">Post-training LLMs: From Algorithms to Infrastructure</a> at NeurIPS 2024. <a href="https://github.com/eric-haibin-lin/verl-data/tree/neurips">Slides</a> and <a href="https://neurips.cc/Expo/Conferences/2024/workshop/100677">video</a> available.</li>
-  <li>[2024/10] verl is presented at Ray Summit. <a href="https://www.youtube.com/watch?v=MrhMcXkXvJU&list=PLzTswPQNepXntmT8jr9WaNfqQ60QwW7-U&index=37">Youtube video</a> available.</li>
-  <li>[2024/08] HybridFlow (verl) is accepted to EuroSys 2025.</li>
-</ul>
-</details>
+<p>
+  <b>中文主页</b> &nbsp;|&nbsp;
+  <a href="./README.en.md">English</a> &nbsp;|&nbsp;
+  <a href="./examples/vistool_trainer/README.zh-CN.md">详细实现导读</a> &nbsp;|&nbsp;
+  <a href="./README_verl.md">上游 verl 文档</a>
+</p>
 
-## Key Features
-
-- **FSDP**, **FSDP2** and **Megatron-LM** for training.
-- **vLLM**, **SGLang** and **HF Transformers** for rollout generation.
-- Compatible with Hugging Face Transformers and Modelscope Hub: Qwen3.5, Qwen3, Qwen-2.5, Llama3.1, Gemma2, DeepSeek-LLM, etc
-- Supervised fine-tuning.
-- Reinforcement learning with [PPO](examples/ppo_trainer/), [GRPO](examples/grpo_trainer/), [GSPO](https://github.com/verl-project/verl-recipe/tree/main/gspo/), [ReMax](examples/remax_trainer/), [REINFORCE++](https://verl.readthedocs.io/en/latest/examples/config.html#algorithm), [RLOO](examples/rloo_trainer/), [PRIME](https://github.com/verl-project/verl-recipe/tree/main/prime/), [DAPO](https://github.com/verl-project/verl-recipe/tree/main/dapo/), [DrGRPO](https://github.com/verl-project/verl-recipe/tree/main/drgrpo), [KL_Cov & Clip_Cov](https://github.com/verl-project/verl-recipe/tree/main/entropy) etc.
-  - Support model-based reward and function-based reward (verifiable reward) for math, [coding](https://github.com/verl-project/verl-recipe/tree/main/dapo), etc
-  - Support vision-language models (VLMs) and [multi-modal RL](examples/grpo_trainer/run_qwen2_5_vl_7b_fsdp.sh) with Qwen2.5-vl, Kimi-VL
-  - [Multi-turn with tool calling](examples/tutorial/agent_loop_get_started/)
-- LLM alignment recipes such as [Self-play preference optimization (SPPO)](https://github.com/verl-project/verl-recipe/tree/main/sppo)
-- Flash attention 2, sequence packing, sequence parallelism via DeepSpeed Ulysses, [LoRA](examples/tuning/lora/run_qwen3_8b_fsdp.sh), [Liger-kernel](examples/sft/gsm8k/run_qwen2_5_0_5b_fsdp.sh) (`USE_LIGER=1`).
-- Scales up to 671B models and hundreds of GPUs with [expert parallelism](https://github.com/verl-project/verl/pull/1467)
-- Multi-gpu [LoRA RL](https://verl.readthedocs.io/en/latest/advance/ppo_lora.html) support to save memory.
-- Experiment tracking with wandb, swanlab, mlflow and tensorboard.
-- Hardware Support: Supports NVIDIA, AMD, [Huawei Ascend](https://github.com/verl-project/verl/blob/main/docs/ascend_tutorial/zh/README.md), [Intel XPU](https://github.com/verl-project/verl-hardware-plugin/blob/main/docs/accelerators/xpu/README.md) (via verl-hardware-plugin)
-
-## Getting Started
-
-<a href="https://verl.readthedocs.io/en/latest/index.html"><b>Documentation</b></a>
-
-**Quickstart:**
-
-- [Installation](https://verl.readthedocs.io/en/latest/start/install.html)
-- [Quickstart](https://verl.readthedocs.io/en/latest/start/quickstart.html)
-- [Programming Guide](https://verl.readthedocs.io/en/latest/hybrid_flow.html) & [Tech Talk](https://hcqnc.xetlk.com/sl/3vACOK) (in Chinese)
-- [PPO in verl](https://verl.readthedocs.io/en/latest/algo/ppo.html)
-- [GRPO in verl](https://verl.readthedocs.io/en/latest/algo/grpo.html)
-
-**Running a PPO example step-by-step:**
-
-- [Prepare Data for Post-Training](https://verl.readthedocs.io/en/latest/preparation/prepare_data.html)
-- [Implement Reward Function for Dataset](https://verl.readthedocs.io/en/latest/preparation/reward_function.html)
-- [PPO Example Architecture](https://verl.readthedocs.io/en/latest/examples/ppo_code_architecture.html)
-- [Config Explanation](https://verl.readthedocs.io/en/latest/examples/config.html)
-
-**Reproducible algorithm baselines:**
-
-- [RL performance on coding, math](https://verl.readthedocs.io/en/latest/algo/baseline.html)
-
-**Algorithm recipes (`recipe/`):**
-
-- Optional workflows and baselines live under [`recipe/`](recipe/). Each recipe subdirectory includes a small **`REQUIRED_VERL.txt`** file describing the intended `verl` install: pinned recipes use a **tag or fixed git SHA**; rolling recipes record an explicit **`VERL_COMMIT`** (and related submodule / recipe-folder SHAs) so you can `pip install verl@git+…@<sha>` without guessing. See [`recipe/README.md`](recipe/README.md) for the full index and links.
-
-**For code explanation and advance usage (extension):**
-
-- PPO Trainer and Workers
-
-  - [PPO Ray Trainer](https://verl.readthedocs.io/en/latest/workers/ray_trainer.html)
-  - [Model Engine](https://verl.readthedocs.io/en/latest/workers/model_engine.html)
-  - [Engine Workers (FSDP / Megatron-LM / Automodel / VeOmni / TorchTitan)](https://verl.readthedocs.io/en/latest/workers/engine_workers.html)
-
-- Advanced Usage and Extension
-  - [Add Models with the FSDP Backend](https://verl.readthedocs.io/en/latest/advance/fsdp_extension.html)
-  - [Add Models with the Megatron-LM Backend](https://verl.readthedocs.io/en/latest/advance/megatron_extension.html)
-  - [Multi-turn Rollout Support](https://verl.readthedocs.io/en/latest/sglang_multiturn/multiturn.html)
-  - [Search Tool Integration](https://verl.readthedocs.io/en/latest/sglang_multiturn/search_tool_example.html)
-  - [Sandbox Fusion Integration](https://verl.readthedocs.io/en/latest/examples/sandbox_fusion_example.html)
-  - [Extend to Other RL(HF) algorithms](https://verl.readthedocs.io/en/latest/advance/dpo_extension.html)
-  - [Ray API design tutorial](https://verl.readthedocs.io/en/latest/advance/placement.html)
-
-**Blogs from the community**
-- [Hands-on: Launch verl Fully Async DAPO Training on 4 AMD Instinct GPUs with AMD Developer Cloud](https://cloud.oneclickamd.ai/templates/1925/preview)
-- [When Reasoning Models Break Tokenization: The Hidden Complexity of Multiturn Training](https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/verl/multi-turn/fast_tokenization/multiturn_tokenization_and_masking.md)
-- [verl deployment on AWS SageMaker](https://medium.com/@kaige.yang0110/run-verl-on-sagemaker-using-4x8-l40s-gpus-8e6d5c3c61d3)
-- [verl x SGLang Multi-turn Code Walkthrough](https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/verl/multi-turn/code-walk-through/readme_EN.md)
-- [Optimizing SGLang Memory Usage in verl](https://hebiao064.github.io/rl-memory-management)
-- [SGLang, verl, OpenBMB and Tsinghua University: Pioneering End-to-End Multi-Turn RLHF](https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/verl/multi-turn/verl-multiturn-rollout-Release.md)
-- [Reinforcement Learning from Human Feedback on AMD GPUs with verl and ROCm Integration](https://rocm.blogs.amd.com/artificial-intelligence/verl-large-scale/README.html)
-- [veMLP x verl ：玩转强化学习训练](https://mp.weixin.qq.com/s/7nbqxk4knMGd-hQE9ls2tA)
-- [使用 verl 进行 GRPO 分布式强化学习训练最佳实践](https://www.volcengine.com/docs/6459/1463942)
-- [HybridFlow verl 原文浅析](https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/verl/readme.md)
-- [最高提升 20 倍吞吐量！豆包大模型团队发布全新 RLHF 框架，现已开源！](https://team.doubao.com/en/blog/%E6%9C%80%E9%AB%98%E6%8F%90%E5%8D%8720%E5%80%8D%E5%90%9E%E5%90%90%E9%87%8F-%E8%B1%86%E5%8C%85%E5%A4%A7%E6%A8%A1%E5%9E%8B%E5%9B%A2%E9%98%9F%E5%8F%91%E5%B8%83%E5%85%A8%E6%96%B0-rlhf-%E6%A1%86%E6%9E%B6-%E7%8E%B0%E5%B7%B2%E5%BC%80%E6%BA%90)
-
-## Performance Tuning Guide
-
-The performance is essential for on-policy RL algorithm. We have written a detailed [performance tuning guide](https://verl.readthedocs.io/en/latest/perf/perf_tuning.html) to help you optimize performance.
-
-## Upgrade to vLLM >= v0.8.2
-
-verl now supports vLLM>=0.8.2 when using FSDP as the training backend. Please refer to [this document](https://github.com/verl-project/verl/blob/main/docs/README_vllm0.8.md) for the installation guide and more information. Please avoid vllm 0.7.x, which contains bugs that may lead to OOMs and unexpected errors.
-
-## Use Latest SGLang
-
-SGLang is fully supported with verl, and SGLang RL Group is working extensively on building unique features, including multi-turn agentic RL, VLM RLHF, server-based RL, and partial rollout. Please refer to [this document](https://verl.readthedocs.io/en/latest/workers/sglang_worker.html) for the installation guide and more information.
-
-## Upgrade to FSDP2
-
-verl is fully embracing FSDP2! FSDP2 is recommended by torch distributed team, providing better throughput and memory usage, and is composible with other features (e.g. torch.compile). To enable FSDP2, simply use verl main and set the following options:
-
-```
-actor_rollout_ref.ref.strategy=fsdp2
-actor_rollout_ref.actor.strategy=fsdp2
-critic.strategy=fsdp2
-```
-
-Furthermore, FSDP2 cpu offloading is compatible with gradient accumulation. You can turn it on to save memory with `actor_rollout_ref.actor.fsdp_config.offload_policy=True`. For more details, see https://github.com/verl-project/verl/pull/1026
-
-## AMD Support (ROCm Kernel)
-
-verl runs on AMD ROCm GPUs (MI300X / MI325X / MI355X) with FSDP, FSDP2, and Megatron trainer backends, and vLLM as the validated inference engine (SGLang support is in progress). See the [AMD ROCm quick-start guide](https://github.com/verl-project/verl/blob/main/docs/amd_tutorial/amd_quick_start.rst) for container bring-up, environment verification, and training examples.
-
-## Citation and acknowledgement
-
-If you find the project helpful, please cite:
-
-- [HybridFlow: A Flexible and Efficient RLHF Framework](https://arxiv.org/abs/2409.19256v2)
-- [A Framework for Training Large Language Models for Code Generation via Proximal Policy Optimization](https://i.cs.hku.hk/~cwu/papers/gmsheng-NL2Code24.pdf)
-
-```bibtex
-@article{sheng2024hybridflow,
-  title   = {HybridFlow: A Flexible and Efficient RLHF Framework},
-  author  = {Guangming Sheng and Chi Zhang and Zilingfeng Ye and Xibin Wu and Wang Zhang and Ru Zhang and Yanghua Peng and Haibin Lin and Chuan Wu},
-  year    = {2024},
-  journal = {arXiv preprint arXiv: 2409.19256}
-}
-```
-
-verl is inspired by the design of Nemo-Aligner, Deepspeed-chat and OpenRLHF. The project is adopted and contributed by Bytedance, Anyscale, LMSys.org, [Alibaba Qwen team](https://github.com/QwenLM/), Shanghai AI Lab, Tsinghua University, UC Berkeley, UCLA, UIUC, University of Hong Kong, ke.com, [All Hands AI](https://www.all-hands.dev/), [ModelBest](http://modelbest.cn/), JD AI Lab, Microsoft Research, [StepFun](https://www.stepfun.com/), Amazon, LinkedIn, Meituan, [Camel-AI](https://www.camel-ai.org/), [OpenManus](https://github.com/OpenManus), Xiaomi, NVIDIA research, [Baichuan](https://www.baichuan-ai.com/home), [RedNote](https://www.xiaohongshu.com/), [SwissAI](https://www.swiss-ai.org/), [Moonshot AI (Kimi)](https://www.moonshot-ai.com/), Baidu, Snowflake, Skywork.ai, JetBrains, [IceSword Lab](https://www.iceswordlab.com), and many more.
-
-## Awesome Projects Built with `verl`
-
-Welcome to register your awesome project build with `verl` for other developers' reference!
-
-- [TinyZero](https://github.com/Jiayi-Pan/TinyZero): a reproduction of **DeepSeek R1 Zero** recipe for reasoning tasks ![GitHub Repo stars](https://img.shields.io/github/stars/Jiayi-Pan/TinyZero)
-- [SkyThought](https://github.com/NovaSky-AI/SkyThought): RL training for Sky-T1-7B by NovaSky AI team. ![GitHub Repo stars](https://img.shields.io/github/stars/NovaSky-AI/SkyThought)
-- [simpleRL-reason](https://github.com/hkust-nlp/simpleRL-reason): SimpleRL-Zoo: Investigating and Taming Zero Reinforcement Learning for Open Base Models in the Wild ![GitHub Repo stars](https://img.shields.io/github/stars/hkust-nlp/simpleRL-reason)
-- [Easy-R1](https://github.com/hiyouga/EasyR1): **Multi-modal** RL training framework ![GitHub Repo stars](https://img.shields.io/github/stars/hiyouga/EasyR1)
-- [RandOpt](https://github.com/sunrainyg/RandOpt): Neural Thickets: Diverse Task Experts Are Dense Around Pretrained Weights ![GitHub Repo stars](https://img.shields.io/github/stars/sunrainyg/RandOpt)
-- [OpenManus-RL](https://github.com/OpenManus/OpenManus-RL): LLM Agents RL tuning framework for multiple agent environments. ![GitHub Repo stars](https://img.shields.io/github/stars/OpenManus/OpenManus-RL)
-- [rllm](https://github.com/agentica-project/rllm): async RL training with [verl-pipeline](https://github.com/agentica-project/verl-pipeline) ![GitHub Repo stars](https://img.shields.io/github/stars/agentica-project/rllm)
-- [RAGEN](https://github.com/ZihanWang314/ragen): a general-purpose reasoning **agent** training framework ![GitHub Repo stars](https://img.shields.io/github/stars/ZihanWang314/ragen)
-- [Search-R1](https://github.com/PeterGriffinJin/Search-R1): RL with reasoning and **searching (tool-call)** interleaved LLMs ![GitHub Repo stars](https://img.shields.io/github/stars/PeterGriffinJin/Search-R1)
-- [ReSearch](https://github.com/Agent-RL/ReSearch): Learning to **Re**ason with **Search** for LLMs via Reinforcement Learning ![GitHub Repo stars](https://img.shields.io/github/stars/Agent-RL/ReSearch)
-- [Skywork-OR1](https://github.com/SkyworkAI/Skywork-OR1): Skywork open reaonser series ![GitHub Repo stars](https://img.shields.io/github/stars/SkyworkAI/Skywork-OR1)
-- [ToRL](https://github.com/GAIR-NLP/ToRL): Scaling tool-integrated RL ![GitHub Repo stars](https://img.shields.io/github/stars/GAIR-NLP/ToRL)
-- [Absolute Zero Reasoner](https://github.com/LeapLabTHU/Absolute-Zero-Reasoner): [A no human curated data self-play framework for reasoning](https://arxiv.org/abs/2505.03335) ![GitHub Repo stars](https://img.shields.io/github/stars/LeapLabTHU/Absolute-Zero-Reasoner)
-- [verl-agent](https://github.com/langfengQ/verl-agent): A scalable training framework for **long-horizon LLM/VLM agents**, along with a new algorithm **GiGPO** ![GitHub Repo stars](https://img.shields.io/github/stars/langfengQ/verl-agent)
-- [RL-Factory](https://github.com/Simple-Efficient/RL-Factory): An easy and efficient RL post-training framework for Agentic Learning ![GitHub Repo stars](https://img.shields.io/github/stars/Simple-Efficient/RL-Factory)
-- [ReTool](https://retool-rl.github.io/): ReTool: reinforcement learning for strategic tool use in LLMs. Code release is in progress...
-- [verl-tool](https://github.com/TIGER-AI-Lab/verl-tool): An unified and easy-to-extend tool-agent training framework based on verl![GitHub Repo stars](https://img.shields.io/github/stars/TIGER-AI-Lab/verl-tool)
-- [PRIME](https://github.com/PRIME-RL/PRIME): Process reinforcement through implicit rewards ![GitHub Repo stars](https://img.shields.io/github/stars/PRIME-RL/PRIME)
-- [MemAgent](https://github.com/BytedTsinghua-SIA/MemAgent): MemAgent: Reshaping Long-Context LLM with Multi-Conv RL based Memory Agent ![GitHub Repo stars](https://img.shields.io/github/stars/BytedTsinghua-SIA/MemAgent)
-- [POLARIS](https://github.com/ChenxinAn-fdu/POLARIS): A Post-training recipe for scaling RL on Advanced Reasoning models ![GitHub Repo stars](https://img.shields.io/github/stars/ChenxinAn-fdu/POLARIS)
-- [GUI-R1](https://github.com/ritzz-ai/GUI-R1): **GUI-R1**: A Generalist R1-style Vision-Language Action Model For **GUI Agents** ![GitHub Repo stars](https://img.shields.io/github/stars/ritzz-ai/GUI-R1)
-- [DeepRetrieval](https://github.com/pat-jj/DeepRetrieval): RL Training of **Search Agent** with **Search/Retrieval Outcome** ![GitHub Repo stars](https://img.shields.io/github/stars/pat-jj/DeepRetrieval)
-- [Code-R1](https://github.com/ganler/code-r1): Reproducing R1 for **Code** with Reliable Rewards ![GitHub Repo stars](https://img.shields.io/github/stars/ganler/code-r1)
-- [DeepResearcher](https://github.com/GAIR-NLP/DeepResearcher): Scaling deep research via reinforcement learning in real-world environments ![GitHub Repo stars](https://img.shields.io/github/stars/GAIR-NLP/DeepResearcher)
-- [VAGEN](https://github.com/RAGEN-AI/VAGEN): Training VLM agents with multi-turn reinforcement learning ![GitHub Repo stars](https://img.shields.io/github/stars/RAGEN-AI/VAGEN)
-- [RM-R1](https://arxiv.org/abs/2505.02387): RL training of reasoning reward models ![GitHub Repo stars](https://img.shields.io/github/stars/RM-R1-UIUC/RM-R1)
-- [Dr. MAS](https://arxiv.org/pdf/2602.08847): Stable **end-to-end RL** post-training for **multi-agent LLM systems** ![GitHub Repo stars](https://img.shields.io/github/stars/langfengQ/DrMAS)
-- [LUFFY](https://arxiv.org/pdf/2504.14945): Learning to Reason under Off-Policy Guidance![GitHub Repo stars](https://img.shields.io/github/stars/ElliottYan/LUFFY)
-- [DeepMath](https://github.com/zwhe99/DeepMath): DeepMath-103K data and series models for math reasoning![GitHub Repo stars](https://img.shields.io/github/stars/zwhe99/DeepMath)
-- [PACS](https://github.com/ritzz-ai/PACS): Implicit Actor Critic Coupling via a Supervised Learning Framework for RLVR ![GitHub Repo stars](https://img.shields.io/github/stars/ritzz-ai/PACS)
-- [Entropy Mechanism of RL](https://github.com/PRIME-RL/Entropy-Mechanism-of-RL): The Entropy Mechanism of Reinforcement Learning for Large Language Model Reasoning![GitHub Repo stars](https://img.shields.io/github/stars/PRIME-RL/Entropy-Mechanism-of-RL)
-- [LLaSA-TTS-GRPO](https://github.com/channel-io/ch-tts-llasa-rl-grpo): TTS fine-tuning with GRPO optimization based on LLASA models ![GitHub Repo stars](https://img.shields.io/github/stars/channel-io/ch-tts-llasa-rl-grpo)
-- [PF-PPO](https://arxiv.org/abs/2409.06957): Policy Filtration for PPO based on the reliability of reward signals for more efficient and robust RLHF.
-- [RACRO](https://github.com/gyhdog99/RACRO2): Build multi-modal reasoning models via decoupling it into query-conditioned captioning and text-only reasoning ![GitHub Repo stars](https://img.shields.io/github/stars/gyhdog99/RACRO2)
-- [Agent Lightning](https://github.com/microsoft/agent-lightning): A flexible and extensible framework that enables seamless agent optimization for any existing agent framework. ![GitHub Repo stars](https://img.shields.io/github/stars/microsoft/agent-lightning)
-- [VTool-R1](https://github.com/VTOOL-R1/vtool-r1): VLMs Learn to Think with Images via Reinforcement Learning on Multimodal Tool Use. ![GitHub Repo stars](https://img.shields.io/github/stars/VTOOL-R1/vtool-r1)
-- [Kimina-Prover-RL](https://github.com/project-numina/kimina-prover-rl/tree/main/recipe/kimina_prover_rl): Training pipeline for formal theorem proving, based on a paradigm inspired by DeepSeek-R1.
-- [RL-PLUS](https://github.com/YihongDong/RL-PLUS): Countering Capability Boundary Collapse of LLMs in Reinforcement Learning with Hybrid-policy Optimization.
-- [rStar2-Agent](https://github.com/microsoft/rStar): Using reinforcement learning with multi-step tool-calling for math tasks, rStar2-Agent-14B reaches frontier-level math reasoning in just 510 RL training steps ![GitHub Repo stars](https://img.shields.io/github/stars/microsoft/rStar)
-- [Vision-SR1](https://github.com/zli12321/Vision-SR1): Self-Rewarding Vision-Language Model via Reasoning Decomposition ![GitHub Repo stars](https://img.shields.io/github/stars/zli12321/Vision-SR1)
-- [SimpleVLA-RL](https://github.com/PRIME-RL/SimpleVLA-RL): SimpleVLA-RL: A Simple yet Effective Vision-Language Action Model for Reinforcement Learning ![GitHub Repo stars](https://img.shields.io/github/stars/PRIME-RL/SimpleVLA-RL)
-- [Table-R1](https://github.com/Table-R1/Table-R1): Table-R1: Inference-Time Scaling for Table Reasoning ![GitHub Repo stars](https://img.shields.io/github/stars/Table-R1/Table-R1)
-- [Revisual-R1](https://github.com/CSfufu/Revisual-R1): Revisual-R1: Advancing Multimodal Reasoning From Optimized Cold Start to Staged Reinforcement Learning ![GitHub Repo stars](https://img.shields.io/github/stars/CSfufu/Revisual-R1)
-- [ARES](https://github.com/shawn0728/ARES): ARES: Multimodal Adaptive Reasoning via Difficulty-Aware Token-Level Entropy Shaping ![GitHub Repo stars](https://img.shields.io/github/stars/shawn0728/ARES)
-- [Meta-Bandit-LLM](https://github.com/sanxing-chen/meta-bandit-llm): Meta-Bandit-LLM: Long-horizon multiturn interactive training for meta-bandit agents ![GitHub Repo stars](https://img.shields.io/github/stars/sanxing-chen/meta-bandit-llm)
-- [PokeeResearch](https://github.com/Pokee-AI/PokeeResearchOSS): PokeeResearch: State-of-the-art 7B DeepResearch Agent that leverages web search and content reading capabilities to answer complex questions using the most up-to-date information available online. ![Github Repo Stars](https://img.shields.io/github/stars/Pokee-AI/PokeeResearchOSS)
-- [Search Self-play](https://github.com/Alibaba-Quark/SSP): Pushing the Frontier of Agent Capability without Supervision ![GitHub Repo stars](https://img.shields.io/github/stars/Alibaba-Quark/SSP)
-- [OneThinker](https://github.com/tulerfeng/OneThinker): All-in-one Reasoning Model for Image and Video ![GitHub Repo stars](https://img.shields.io/github/stars/tulerfeng/OneThinker)
-- [OpenTinker](https://github.com/open-tinker/OpenTinker): Democratizing Agentic Reinforcement Learning as a Service ![GitHub Repo stars](https://img.shields.io/github/stars/open-tinker/OpenTinker)
-- [FlowRL](https://github.com/Xuekai-Zhu/FlowRL): Matching reward distributions via **flow balance** for diverse exploration and generalizable reasoning ![GitHub Repo stars](https://img.shields.io/github/stars/Xuekai-Zhu/FlowRL)
-- [Logic-RL](https://github.com/Unakar/Logic-RL): a reproduction of DeepSeek R1 Zero on 2K Tiny Logic Puzzle Dataset. ![GitHub Repo stars](https://img.shields.io/github/stars/Unakar/Logic-RL)
-- [Seed-Coder](https://github.com/ByteDance-Seed/Seed-Coder): RL training of Seed-Coder boosts performance on competitive programming ![GitHub Repo stars](https://img.shields.io/github/stars/ByteDance-Seed/Seed-Coder)
-- [all-hands/openhands-lm-32b-v0.1](https://www.all-hands.dev/blog/introducing-openhands-lm-32b----a-strong-open-coding-agent-model): A strong, open coding agent model, trained with [multi-turn fine-tuning](https://github.com/verl-project/verl/pull/195)
-- [s3](https://github.com/pat-jj/s3) **Efficient Yet Effective** Search Agent Training via RL ![GitHub Repo stars](https://img.shields.io/github/stars/pat-jj/s3)
-- [Rec-R1](https://arxiv.org/pdf/2503.24289): Bridging Generative Large Language Models and Recommendation Systems via Reinforcement Learning
-- [Explore RL Data Scaling](https://arxiv.org/abs/2503.22230): Exploring Data Scaling Trends and Effects in Reinforcement Learning from Human Feedback
-- [FIRE](https://arxiv.org/abs/2410.21236): Flaming-hot initiation with regular execution sampling for large language models
-- [DQO](https://arxiv.org/abs/2410.09302): Enhancing multi-Step reasoning abilities of language models through direct Q-function optimization
-- [ProRL](https://arxiv.org/abs/2505.24864): Prolonged Reinforcement Learning Expands Reasoning Boundaries in Large Language Models
-- [cognition-engineering](https://github.com/gair-nlp/cognition-engineering): Test time scaling drives cognition engineering. ![GitHub Repo stars](https://img.shields.io/github/stars/gair-nlp/cognition-engineering)
-- [Trust Region Preference Approximation](https://github.com/XueruiSu/Trust-Region-Preference-Approximation): A simple and stable **reinforcement learning algorithm** for LLM reasoning. ![GitHub Repo stars](https://img.shields.io/github/stars/XueruiSu/Trust-Region-Preference-Approximation)
-- [AdaRFT](https://github.com/uscnlp-lime/verl): Efficient Reinforcement Finetuning via **Adaptive Curriculum Learning** ![GitHub Repo stars](https://img.shields.io/github/stars/uscnlp-lime/verl)
-- [critic-rl](https://github.com/HKUNLP/critic-rl): LLM critics for code generation ![GitHub Repo stars](https://img.shields.io/github/stars/HKUNLP/critic-rl)
-- [self-rewarding-reasoning-LLM](https://arxiv.org/pdf/2502.19613): self-rewarding and correction with **generative reward models** ![GitHub Repo stars](https://img.shields.io/github/stars/RLHFlow/Self-rewarding-reasoning-LLM)
-- [DeepEnlighten](https://github.com/DolbyUUU/DeepEnlighten): Reproduce R1 with **social reasoning** tasks and analyze key findings ![GitHub Repo stars](https://img.shields.io/github/stars/DolbyUUU/DeepEnlighten)
-- [MetaSpatial](https://github.com/PzySeere/MetaSpatial): Reinforcing **3D Spatial Reasoning** in **VLMs** for the **Metaverse** ![GitHub Repo stars](https://img.shields.io/github/stars/PzySeere/MetaSpatial)
-- [PURE](https://github.com/CJReinforce/PURE): **Credit assignment** is the key to successful reinforcement fine-tuning using **process reward model** ![GitHub Repo stars](https://img.shields.io/github/stars/CJReinforce/PURE)
-- [cognitive-behaviors](https://github.com/kanishkg/cognitive-behaviors): Cognitive Behaviors that Enable Self-Improving Reasoners, or, Four Habits of Highly Effective STaRs ![GitHub Repo stars](https://img.shields.io/github/stars/kanishkg/cognitive-behaviors)
-- [deepscaler](https://github.com/agentica-project/rllm/tree/deepscaler): iterative context scaling with GRPO ![GitHub Repo stars](https://img.shields.io/github/stars/agentica-project/deepscaler)
-- [DAPO](https://dapo-sia.github.io/): the fully open source SOTA RL algorithm that beats DeepSeek-R1-zero-32B ![GitHub Repo stars](https://img.shields.io/github/stars/verl-project/verl)
-- [NoisyRollout](https://github.com/NUS-TRAIL/NoisyRollout): Reinforcing Visual Reasoning with Data Augmentation ![GitHub Repo stars](https://img.shields.io/github/stars/NUS-TRAIL/NoisyRollout)
-- [SPEAR](https://github.com/TencentYoutuResearch/SPEAR): **Self-imitation** with **Progressive Exploration** for Agentic Reinforcement Learning (ICLR 2026) ![GitHub Repo stars](https://img.shields.io/github/stars/TencentYoutuResearch/SPEAR)
-- [RuleReasoner](https://github.com/bigai-nlco/RuleReasoner): **RuleReasoner:** Reinforced Rule-based Reasoning via **Domain-aware Dynamic Sampling** (ICLR 2026) ![GitHub Repo stars](https://img.shields.io/github/stars/bigai-nlco/RuleReasoner)
-- [MetaphorStar](https://metaphorstar.github.io/): **Image Metaphor** Understanding and Reasoning with End-to-End **Visual Reinforcement Learning** ![GitHub Repo stars](https://img.shields.io/github/stars/MING-ZCH/MetaphorStar)
-- [DART-GUI](https://github.com/Computer-use-agents/dart-gui): a decoupled agentic RL framework for Computer Use Agents, achieving ~2× training speedup and ~5× environment utilization! ![GitHub Repo stars](https://img.shields.io/github/stars/Computer-use-agents/dart-gui)
-- [Rethinking OPD](https://github.com/thunlp/OPD): Rethinking On-Policy Distillation of Large Language Models: Phenomenology, Mechanism, and Recipe ![GitHub Repo stars](https://img.shields.io/github/stars/thunlp/OPD)
-
-## Contribution Guide
-
-See [contributions guide](CONTRIBUTING.md)
-
-## About [ByteDance Seed Team](https://team.doubao.com/)
-
-Founded in 2023, ByteDance Seed Team is dedicated to crafting the industry's most advanced AI foundation models. The team aspires to become a world-class research team and make significant contributions to the advancement of science and society. You can get to know Bytedance Seed better through the following channels👇
-
-<div>
-  <a href="https://team.doubao.com/">
-    <img src="https://img.shields.io/badge/Website-%231e37ff?style=for-the-badge&logo=bytedance&logoColor=white"></a>
-  <a href="https://github.com/user-attachments/assets/469535a8-42f2-4797-acdf-4f7a1d4a0c3e">
-    <img src="https://img.shields.io/badge/WeChat-07C160?style=for-the-badge&logo=wechat&logoColor=white"></a>
- <a href="https://www.xiaohongshu.com/user/profile/668e7e15000000000303157d?xsec_token=ABl2-aqekpytY6A8TuxjrwnZskU-6BsMRE_ufQQaSAvjc%3D&xsec_source=pc_search">
-    <img src="https://img.shields.io/badge/Xiaohongshu-%23FF2442?style=for-the-badge&logo=xiaohongshu&logoColor=white"></a>
-  <a href="https://www.zhihu.com/org/dou-bao-da-mo-xing-tuan-dui/">
-    <img src="https://img.shields.io/badge/zhihu-%230084FF?style=for-the-badge&logo=zhihu&logoColor=white"></a>
 </div>
 
-We are HIRING! Send us an [email](mailto:the.verl.project@gmail.com) if you are interested in internship/FTE opportunities in RL for agents.
+---
+
+## 简介
+
+**VisTool-RL** 是一个基于 **[verl V1](https://github.com/verl-project/verl)**（`ToolAgentLoop` + `ContinuousTokenBuilder` + `FSDP2` + `vLLM AsyncLLM` + `DAPORewardManager`）构建的端到端多模态视觉工具强化学习（**Think with Images**）项目。
+
+与传统的单轮看图问答不同，VisTool-RL 允许 **Qwen2.5-VL** 在给出最终答案前，先主动调用原生视觉编辑工具对图表做局部高亮（`focus_chart_region`）或无标注裁剪放大（`crop_and_zoom`），再结合修改后的新图像完成多轮推理与读数，并通过 **防刷分 RLVR 阅卷器** 与 **多轮工具必要性信用分配算法（`MR.DAPO` / `GAPO`）** 进行端到端在线强化学习优化。
+
+### 核心特性
+
+- **🔧 FSDP2 视觉塔冻结与多轮元数据透传（PR #1）**：贯通 `EngineConfig → Worker → FSDPEngine → Optimizer` 四级 `freeze_vision_tower` 开关（视觉塔 `requires_grad=False` 且不进 AdamW，省动量显存并避免 `weight_decay` 污染），并通过 `inspect.signature` 零侵入透传 `non_tensor_batch` 给自定义优势函数。
+- **🎨 仿射对齐视觉工具与反事实评测开关（PR #2）**：实现 `focus_chart_region`（按 `qwen_vl_utils.smart_resize` 精确换算原图坐标）与无标注 `crop_and_zoom`（默认适配 Qwen2.5-VL 绝对像素坐标，兼容 Qwen3-VL `norm_1000`），内置像素差分拦截无效调用，并提供 `perturbation`（`none` / `raw_copy` / `random_box`）安慰剂对照开关验证模型是否真正依赖新图视觉信息。
+- **🛡️ 防刷分 ChartQA RLVR 阅卷器（PR #3）**：采用「严格数量一致 + Kuhn 一对一二分图匹配 + 5% 相对误差二值判分（ChartQA Relaxed Accuracy）」，彻底堵死 `16||16||16`、`Alice||Alice` 与连续相似度假高分漏洞，并在 `DAPORewardManager` 中补齐 `tool_extra_fields` / `num_turns` 浅拷贝透传。
+- **📈 面向多轮工具的 `GAPO` 与 `MR.DAPO` 算法（PR #4）**：注册去难度偏置的 `gapo` 与组内反事实对比的 `mr_dapo`（难题鼓励有效调工具、简单题零和鼓励直答防滥用、无效调用显式惩罚），配套一键 4 组消融脚本。
+
+---
+
+## 目录
+
+1. [系统架构与完整数据流](#1-系统架构与完整数据流)
+2. [环境安装](#2-环境安装)
+3. [Qwen2.5-VL 模型下载](#3-qwen25-vl-模型下载)
+4. [数据集准备（下载 + 转换）](#4-数据集准备下载--转换)
+5. [训练与四组消融实验](#5-训练与四组消融实验)
+6. [评测与反事实安慰剂验证](#6-评测与反事实安慰剂验证)
+7. [本地 CPU 单元测试](#7-本地-cpu-单元测试)
+8. [实验结果（TODO）](#8-实验结果todo)
+9. [四阶段工程改动清单](#9-四阶段工程改动清单)
+10. [引用与致谢](#10-引用与致谢)
+
+---
+
+## 1. 系统架构与完整数据流
+
+```text
+① DataLoader（Parquet）
+   └─ prompt（含可用轴标签）/ images / reward_model.ground_truth / extra_info.tools_kwargs（含 orig_size）
+        │
+        ▼
+② Multi-Turn Rollout（vLLM AsyncLLM + ToolAgentLoop，每题采样 n=5 条轨迹）
+   ├─ Turn 1：模型看原图 + 问题 → 输出 <tool_call>{"name":"focus_chart_region", ...}</tool_call>
+   ├─ 视觉工具执行：按 orig_size 换算 smart_resize 坐标 → 高亮/裁剪 → 像素差分校验
+   │             成功则返回 ToolResponse(image=[新图], text=...) 并记账 vistool_valid_calls += 1
+   │             空操作则返回 image=None 并标记 tool_valid=False（不浪费视觉 Token）
+   ├─ Turn 2：模型看「原图 + 新图 + 工具反馈」→ 输出 FINAL ANSWER: 16. TERMINATE
+   └─ ContinuousTokenBuilder 拼接轨迹与 response_mask：
+        response_mask = 1（模型生成的 Turn1 / Turn2 token）
+        response_mask = 0（工具返回文本、插入的 <|image_pad|> 占位符、padding）
+        │
+        ▼
+③ Anti-Hacking RLVR Reward（DAPORewardManager → chartqa_vcot.compute_score）
+   ├─ 提取最后一个 FINAL ANSWER，按 || 切分多项
+   ├─ 严格个数检查 + 一对一二分匹配 + 5% 相对误差二值判分 → acc ∈ {0, 1}
+   └─ 浅拷贝合并 tool_extra_fields / num_turns，输出 {score, acc, format_reward, tool_valid, ...}
+        │
+        ▼
+④ Advantage Estimation（gapo / mr_dapo，按 uid 分组）
+   ├─ gapo：r_i - mean(组内)，不除组内 std，消除难度偏置
+   ├─ mr_dapo：同题内「有效调工具组 T」vs「直答组 D」反事实对比 Δ = mean(T) - mean(D)
+   └─ advantages = adv_scalar.unsqueeze(-1) * response_mask（仅对模型决策 token 赋优势）
+        │
+        ▼
+⑤ Policy Update（FSDP2 + DAPO）
+   ├─ Clip-Higher（0.2 / 0.28）+ 全局 token-mean + filter_groups（metric=acc）+ 去 RefPolicy
+   └─ freeze_vision_tower=True：视觉塔不算梯度、不进 AdamW 优化器状态
+```
+
+### `MR.DAPO` 三种组内信用分配场景
+
+将同一道题 `uid` 采出的 $n$ 条轨迹按 `tool_valid` 分为 **有效调工具组 $T$** 与 **直答组 $D$**，计算实证收益 $\Delta = \bar{r}_T - \bar{r}_D$：
+
+| 场景 | 判定条件 | 优势调整 | 解决的问题 |
+|---|---|---|---|
+| **难题（工具真有效）** | $\Delta > 0$ | 「有效调工具且高于组均值」的轨迹额外加成 **`+0.5 · Δ`** | 治好 **工具坍缩** |
+| **简单题（直答即可）** | $\Delta \le 0$ | 直答轨迹 **`+0.15`**，多余的工具轨迹 **`-0.15`**（零均值） | 治好 **工具滥用** |
+| **无效调工具** | `tool_total_calls > 0` 且 `tool_valid == 0` | 无论最终蒙对与否，一律惩罚 **`-0.1`** | 治好 **胡编柱子名 / 空操作** |
+
+---
+
+## 2. 环境安装
+
+> 显存参考：单机 4 × A100/H100（80G）可跑 `Qwen2.5-VL-3B-Instruct`（`NGPUS_PER_NODE=4`，FSDP2 + vLLM + 冻结视觉塔）。
+
+```bash
+git clone https://github.com/eelops/verl.git
+cd verl
+git checkout feat/vistool-rl
+
+# 方式 A：uv（推荐，Linux + Python 3.12，详见 docs/start/install.rst）
+uv sync --frozen --extra vllm --extra fsdp
+
+# 方式 B：pip（自定义环境）
+pip install -e ".[vllm,fsdp]"
+```
+
+---
+
+## 3. Qwen2.5-VL 模型下载
+
+默认基座模型为 **[Qwen/Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct)**（bf16 权重约 **7.5 GB**）；如果显存充足，也可以无缝切换到 `Qwen/Qwen2.5-VL-7B-Instruct`（约 **16.6 GB**）。
+
+> 说明：如果不提前下载，直接跑训练脚本时也会自动从 Hugging Face 拉取到默认缓存目录；但为了**断点续传、离线复用与国内服务器加速**，强烈建议先下载到本地目录 `~/models/Qwen2.5-VL-3B-Instruct`。
+
+### 方式 A：Hugging Face 官方 CLI（海外节点 / 有代理推荐）
+
+```bash
+pip install -U "huggingface_hub[cli]"
+mkdir -p ~/models
+
+# 下载 Qwen2.5-VL-3B-Instruct（约 7.5 GB）
+hf download Qwen/Qwen2.5-VL-3B-Instruct \
+  --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+
+# （旧版 huggingface_hub 若没有 hf 命令，改用：）
+# huggingface-cli download Qwen/Qwen2.5-VL-3B-Instruct --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+```
+
+### 方式 B：HF-Mirror 国内镜像（国内云 GPU 推荐）
+
+```bash
+pip install -U "huggingface_hub[cli]"
+mkdir -p ~/models
+
+export HF_ENDPOINT=https://hf-mirror.com
+hf download Qwen/Qwen2.5-VL-3B-Instruct \
+  --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+```
+
+### 方式 C：ModelScope 魔搭社区（国内高速直连，无需代理）
+
+```bash
+pip install -U modelscope
+mkdir -p ~/models
+
+modelscope download --model Qwen/Qwen2.5-VL-3B-Instruct \
+  --local_dir ~/models/Qwen2.5-VL-3B-Instruct
+```
+
+### 验证下载完整性与坐标系提示
+
+下载完成后，目录应包含配置、分词器与 safetensors 分片权重：
+
+```text
+~/models/Qwen2.5-VL-3B-Instruct/
+├── config.json
+├── generation_config.json
+├── preprocessor_config.json
+├── tokenizer.json
+├── tokenizer_config.json
+├── model.safetensors.index.json
+└── model-*.safetensors
+```
+
+启动训练时通过 `MODEL_PATH=~/models/Qwen2.5-VL-3B-Instruct` 指向该目录即可。
+
+> **模型版本与 `crop_and_zoom` 坐标系提示**：
+> - `Qwen2.5-VL`（3B / 7B）输出的是 `smart_resize` 后输入图的**绝对像素坐标**，已匹配 [chart_vision_tools.yaml](examples/vistool_trainer/configs/chart_vision_tools.yaml) 中的默认配置 `coord_space: pixel`。
+> - 若后续切换至 `Qwen2-VL` 或 `Qwen3-VL`，请将该文件中的 `coord_space` 改为 `norm_1000`。
+
+---
+
+## 4. 数据集准备（下载 + 转换）
+
+全部原始图表与 VCoT 标注来自 ReFocus 官方 Hugging Face 数据集 **[ReFocus/ReFocus_Data](https://huggingface.co/datasets/ReFocus/ReFocus_Data)**：
+
+| 文件 | 用途 | 大小 | 下载地址 |
+|---|---|---|---|
+| `images/ChartQA.zip` | ChartQA 原图 PNG | ~880 MB | `https://huggingface.co/datasets/ReFocus/ReFocus_Data/resolve/main/images/ChartQA.zip?download=true` |
+| `train_raw_data/train_chartqa_vcot.zip` | VCoT 标注（`train/val/test.jsonl`，含 `x_values_bbox` / `y_values_bbox`） | ~3.5 MB | `https://huggingface.co/datasets/ReFocus/ReFocus_Data/resolve/main/train_raw_data/train_chartqa_vcot.zip?download=true` |
+
+### 4.1 下载原始数据
+
+```bash
+mkdir -p ~/data/chartqa && cd ~/data/chartqa
+
+# ① ChartQA 原图（约 880 MB）
+wget -c -O ChartQA.zip \
+  "https://huggingface.co/datasets/ReFocus/ReFocus_Data/resolve/main/images/ChartQA.zip?download=true"
+unzip -q ChartQA.zip
+
+# ② VCoT 标注（约 3.5 MB）
+wget -c -O train_chartqa_vcot.zip \
+  "https://huggingface.co/datasets/ReFocus/ReFocus_Data/resolve/main/train_raw_data/train_chartqa_vcot.zip?download=true"
+```
+
+也可以直接用 `hf download`（国内同样可先设 `export HF_ENDPOINT=https://hf-mirror.com`）：
+
+```bash
+hf download ReFocus/ReFocus_Data \
+  images/ChartQA.zip train_raw_data/train_chartqa_vcot.zip \
+  --repo-type dataset --local-dir ~/data/chartqa
+unzip -q ~/data/chartqa/images/ChartQA.zip -d ~/data/chartqa
+```
+
+解压后目录结构：
+
+```text
+~/data/chartqa/
+├── ChartQA.zip
+├── train_chartqa_vcot.zip
+└── ChartQA/
+    └── ChartQA Dataset/
+        ├── train/png/*.png
+        ├── val/png/*.png
+        └── test/png/*.png
+```
+
+### 4.2 转换为 verl V1 Parquet
+
+```bash
+python3 examples/data_preprocess/chartqa_vcot_multiturn_w_tool.py \
+    --input-path ~/data/chartqa/train_chartqa_vcot.zip \
+    --image-root ~/data/chartqa \
+    --local-save-dir ~/data/chartqa_vcot_multiturn_w_tool
+```
+
+输出产物：
+
+```text
+~/data/chartqa_vcot_multiturn_w_tool/
+├── train.parquet
+├── val.parquet
+└── test.parquet
+```
+
+常用调试参数：`--max-samples 200`（小样本冒烟）、`--dry-run-synthetic`（无原图时合成白图验证链路）、`--splits train val`。详细字段映射与 `orig_size` 仿射换算说明见 [examples/vistool_trainer/README.zh-CN.md](examples/vistool_trainer/README.zh-CN.md#24-原始字段--转换后的字段)。
+
+---
+
+## 5. 训练与四组消融实验
+
+通过环境变量 `ALGO_MODE` 一键切换全部 4 组消融配置（脚本位置：[run_qwen2_5_vl_3b_fsdp.sh](examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh)）：
+
+```bash
+# 指定本地下载好的 Qwen 模型与预处理好的数据目录
+export MODEL_PATH=~/models/Qwen2.5-VL-3B-Instruct
+export DATA_DIR=~/data/chartqa_vcot_multiturn_w_tool
+export NGPUS_PER_NODE=4
+
+# G1：单轮直答基线（DAPO）
+ALGO_MODE=g1_single_dapo     bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh
+
+# G2：多轮视觉工具 + DAPO
+ALGO_MODE=g2_vistool_dapo    bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh
+
+# G3：多轮视觉工具 + GAPO（去除组内 std 难度偏置）
+ALGO_MODE=g3_vistool_gapo    bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh
+
+# G4：多轮视觉工具 + MR.DAPO（工具必要性信用分配，主力配置）
+ALGO_MODE=g4_vistool_mr_dapo bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh
+```
+
+| `ALGO_MODE` | 多轮视觉工具 | 优势函数 | 核心验证目标 |
+|---|---|---|---|
+| `g1_single_dapo` | 关闭 | `grpo` + DAPO | 单轮直答基线 |
+| `g2_vistool_dapo` | 开启 | `grpo` + DAPO | 引入多轮视觉工具带来的收益 |
+| `g3_vistool_gapo` | 开启 | `gapo` + DAPO | 去除单组标准差难度偏置的收益 |
+| `g4_vistool_mr_dapo` | 开启 | `mr_dapo` + DAPO | 组内工具必要性信用分配 + 防滥用（主力） |
+
+> 默认核心配方：`FSDP2` + `freeze_vision_tower=True` + 去 RefPolicy（`use_kl_in_reward=False`, `use_kl_loss=False`）+ `Clip-Higher (0.2 / 0.28)` + 全局 `token-mean` + `filter_groups.metric=acc` + `overlong_buffer (len=512)` + `Padding-Free` + `vLLM (n=5, max_assistant_turns=2)`。
+
+---
+
+## 6. 评测与反事实安慰剂验证
+
+### 6.1 常规评测
+
+训练脚本默认 `TOTAL_EPOCHS=5`、`TEST_FREQ=5`（每 5 个训练 step 在 `val.parquet` 上按 ChartQA 5% Relaxed Accuracy 评测一次）、`SAVE_FREQ=20`。
+
+### 6.2 反事实视觉扰动评测（Placebo Test）
+
+用于证明多轮涨点真正来自「模型看懂了高亮/裁剪后的新图像」，而非多输出了一轮思考文字。**训练完成后无需重训**，仅修改 [chart_vision_tools.yaml](examples/vistool_trainer/configs/chart_vision_tools.yaml) 中的 `perturbation` 字段并重跑评测：
+
+| `perturbation` | 工具实际返回 | 预期验证结论 |
+|---|---|---|
+| `none`（默认） | 正常返回涂红 / 裁剪后的新图 | 正常准确率（基准） |
+| `raw_copy` | 文本照常返回成功，但图片偷偷换回**未编辑原图** | 准确率显著回落 → 涨点来自视觉像素增益而非多轮文本 |
+| `random_box` | 文本照常返回成功，但图片故意高亮**无关区域** | 准确率低于基线 → 铁证模型第二轮确实依赖高亮区域读数 |
+
+> ⚠️ `perturbation` 在**训练阶段必须保持 `none`**，仅在评测验证阶段开启。
+
+---
+
+## 7. 本地 CPU 单元测试
+
+无需 GPU，本地可直接验证全部 4 个 PR 的核心逻辑与官方 DAPO 回归测试（共 23 项单测）：
+
+```bash
+pytest -v \
+    tests/workers/engine/fsdp/test_freeze_vision_tower_on_cpu.py \
+    tests/trainer/ppo/test_custom_adv_metadata_on_cpu.py \
+    tests/experimental/agent_loop/tools/test_chart_vision_tool_on_cpu.py \
+    tests/experimental/reward_loop/test_chartqa_vcot_reward_on_cpu.py \
+    tests/experimental/reward_loop/test_dapo_reward_manager_on_cpu.py \
+    tests/trainer/ppo/test_vistool_algos_on_cpu.py
+```
+
+---
+
+## 8. 实验结果（TODO）
+
+> 以下表格为实验结果占位，待 GPU 集群训练完成后补充实测数据与训练曲线。
+
+### 8.1 主结果：ChartQA `test.parquet`（Relaxed Accuracy, %）
+
+| 配置 | Acc (%) | 平均轮数 | 工具调用率 (%) | 无效调用率 (%) |
+|---|---|---|---|---|
+| `Qwen2.5-VL-3B-Instruct` (Zero-shot) | TODO | 1.00 | 0.0 | — |
+| `g1_single_dapo` | TODO | 1.00 | 0.0 | — |
+| `g2_vistool_dapo` | TODO | TODO | TODO | TODO |
+| `g3_vistool_gapo` | TODO | TODO | TODO | TODO |
+| **`g4_vistool_mr_dapo` (Ours)** | **TODO** | **TODO** | **TODO** | **TODO** |
+
+### 8.2 反事实安慰剂评测（基于 `g4_vistool_mr_dapo` 权重）
+
+| `perturbation` | Acc (%) | $\Delta$ vs `none` |
+|---|---|---|
+| `none` | TODO | — |
+| `raw_copy` | TODO | TODO |
+| `random_box` | TODO | TODO |
+
+### 8.3 系统效率对比（`freeze_vision_tower`）
+
+| 指标 | `freeze_vision_tower=True` | `freeze_vision_tower=False` |
+|---|---|---|
+| 单卡峰值显存 (GB) | TODO | TODO |
+| 单 Step 耗时 (s) | TODO | TODO |
+
+### 8.4 实验补全清单
+
+- [ ] 4 组消融实验在 ChartQA `test.parquet` 上的 Relaxed Accuracy
+- [ ] `none` / `raw_copy` / `random_box` 反事实评测对比
+- [ ] 工具调用行为统计（平均轮数 / 调用率 / 无效调用拦截率）
+- [ ] `freeze_vision_tower` 开关前后的显存与吞吐实测
+- [ ] W&B 训练曲线截图（Reward / Acc / Response Length / Tool Valid Ratio）
+- [ ] 补充消融：关闭 `filter_groups`、对比连续相似度奖励 vs 5% 二值 RLVR
+
+---
+
+## 9. 四阶段工程改动清单
+
+本项目以 4 个原子 PR 增量合入 `feat/vistool-rl` 分支，全部通过 `ruff`、`check_import_boundaries`、`check_license`、`check_docstrings` 及 23 项 CPU 单测：
+
+| PR | Commit | 核心文件 | 解决的问题与机制 |
+|---|---|---|---|
+| **PR #1** | `a6322ee8` | [engine.py](verl/workers/config/engine.py), [engine_workers.py](verl/workers/engine_workers.py), [transformer_impl.py](verl/workers/engine/fsdp/transformer_impl.py), [trainer_utils.py](verl/trainer/ppo/trainer_utils.py) | 贯通 FSDP2 `freeze_vision_tower`（模块冻结 + 优化器过滤）；`inspect.signature` 按需透传 `non_tensor_batch` 给自定义优势函数 |
+| **PR #2** | `cab7c79c` | [chart_vision_tool.py](verl/experimental/agent_loop/tools/chart_vision_tool.py), [chart_vision_tools.yaml](examples/vistool_trainer/configs/chart_vision_tools.yaml) | 实现 `focus_chart_region`（`smart_resize` 仿射换算）与无标注 `crop_and_zoom`；像素差分防空操作；反事实 `perturbation` 开关 |
+| **PR #3** | `c6123138` | [chartqa_vcot.py](verl/experimental/reward_loop/reward_score/chartqa_vcot.py), [dapo.py](verl/experimental/reward_loop/reward_manager/dapo.py) | 5% Relaxed Accuracy 二值判分 + 严格个数与一对一二分匹配防刷分；`DAPORewardManager` 浅拷贝透传 `tool_extra_fields` / `num_turns` |
+| **PR #4** | `706e71dc` | [vistool_algos.py](verl/trainer/ppo/vistool_algos.py), [core_algos.py](verl/trainer/ppo/core_algos.py), [chartqa_vcot_multiturn_w_tool.py](examples/data_preprocess/chartqa_vcot_multiturn_w_tool.py), [run_qwen2_5_vl_3b_fsdp.sh](examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh) | 注册 `gapo` / `mr_dapo` 优势函数（带 `response_mask` 掩码）；ChartQA-VCoT 数据转换脚本；4 组消融一键训练脚本 |
+
+更详细的原理拆解（两步冻结原理、为什么乘 `response_mask`、原始/转换数据字段对照等）见 [examples/vistool_trainer/README.zh-CN.md](examples/vistool_trainer/README.zh-CN.md)。
+
+---
+
+## 10. 引用与致谢
+
+本项目构建于开源 RLHF 框架 **[verl (HybridFlow)](https://github.com/verl-project/verl)**（原仓库文档保留在 [README_verl.md](README_verl.md)），视觉编辑工具思路与 ChartQA-VCoT 数据集参考 **[ReFocus (ICML 2025)](https://arxiv.org/abs/2501.05452)**。
+
+```bibtex
+@inproceedings{fu2025refocus,
+  title     = {ReFocus: Visual Editing as a Chain of Thought for Structured Image Understanding},
+  author    = {Fu, Xingyu and Liu, Minqian and Yang, Zhengyuan and Corring, John and Lu, Yijuan
+               and Yang, Jianwei and Roth, Dan and Florencio, Dinei and Zhang, Cha},
+  booktitle = {International Conference on Machine Learning (ICML)},
+  year      = {2025},
+  url       = {https://arxiv.org/abs/2501.05452}
+}
+
+@article{sheng2024hybridflow,
+  title   = {HybridFlow: A Flexible and Efficient RLHF Framework},
+  author  = {Sheng, Guangming and Zhang, Chi and Ye, Zilingfeng and Wu, Xibin and Zhang, Wei
+             and Zhang, Ru and Peng, Yanghua and Lin, Haibin and Wu, Chuan},
+  journal = {arXiv preprint arXiv:2409.19256},
+  year    = {2024}
+}
+```

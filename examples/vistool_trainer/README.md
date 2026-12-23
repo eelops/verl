@@ -22,6 +22,22 @@ End-to-end "Think with Images" reinforcement learning on ChartQA built natively 
 | `g3_vistool_gapo` | On | `gapo` + DAPO | Difficulty-unbiased centering |
 | `g4_vistool_mr_dapo` | On | `mr_dapo` + DAPO | Tool-necessity credit assignment + conciseness tie-breaker |
 
+## Model Download (`Qwen2.5-VL`)
+
+Default backbone: [Qwen/Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) (~7.5 GB bf16; also works with `Qwen2.5-VL-7B-Instruct`).
+
+```bash
+# Option A: Hugging Face CLI (set HF_ENDPOINT=https://hf-mirror.com in Mainland China)
+pip install -U "huggingface_hub[cli]"
+hf download Qwen/Qwen2.5-VL-3B-Instruct --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+
+# Option B: ModelScope
+pip install -U modelscope
+modelscope download --model Qwen/Qwen2.5-VL-3B-Instruct --local_dir ~/models/Qwen2.5-VL-3B-Instruct
+```
+
+Pass `MODEL_PATH=~/models/Qwen2.5-VL-3B-Instruct` to `run_qwen2_5_vl_3b_fsdp.sh`. For `Qwen2-VL` or `Qwen3-VL`, switch `coord_space: norm_1000` in `configs/chart_vision_tools.yaml`.
+
 ## Data Preparation
 
 All data comes from [ReFocus/ReFocus_Data](https://huggingface.co/datasets/ReFocus/ReFocus_Data).
