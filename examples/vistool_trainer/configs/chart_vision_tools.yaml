@@ -1,0 +1,51 @@
+tools:
+  - class_name: "verl.experimental.agent_loop.tools.chart_vision_tool.ChartFocusTool"
+    config:
+      type: native
+      perturbation: none
+      valid_tool_reward: 0.0
+    tool_schema:
+      type: "function"
+      function:
+        name: "focus_chart_region"
+        description: "Visually focus on specific x-axis or y-axis elements in the chart image by highlighting them in translucent red, drawing red boxes, or masking out other elements."
+        parameters:
+          type: "object"
+          properties:
+            axis:
+              type: "string"
+              description: "Which chart axis to focus on ('x' or 'y')."
+              enum: ["x", "y"]
+            targets:
+              type: "array"
+              description: "List of axis labels to focus on (must match labels from the prompt)."
+            mode:
+              type: "string"
+              description: "Visual edit mode: 'highlight', 'draw', or 'mask'."
+              enum: ["highlight", "draw", "mask"]
+          required: ["axis", "targets"]
+
+  - class_name: "verl.experimental.agent_loop.tools.chart_vision_tool.ImageCropZoomTool"
+    config:
+      type: native
+      # Qwen2.5-VL uses absolute pixel coordinates on the smart_resize'd input image.
+      # Switch to norm_1000 when running on Qwen2-VL or Qwen3-VL.
+      coord_space: pixel
+      min_output_side: 224
+      perturbation: none
+      valid_tool_reward: 0.0
+    tool_schema:
+      type: "function"
+      function:
+        name: "crop_and_zoom"
+        description: "Crop and zoom into a specific rectangular region of the image without needing pre-annotated bounding boxes. Coordinates are [x1, y1, x2, y2] in pixel coordinates of the current input image."
+        parameters:
+          type: "object"
+          properties:
+            bbox_2d:
+              type: "array"
+              description: "Bounding box [x1, y1, x2, y2] in pixel coordinates of the current input image."
+            label:
+              type: "string"
+              description: "Short description of the chart element or value being zoomed in on."
+          required: ["bbox_2d"]
