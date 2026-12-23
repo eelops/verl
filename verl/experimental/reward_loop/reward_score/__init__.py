@@ -22,6 +22,7 @@ REWARD_PRESETS: tuple[str, ...] = (
     "math_verify",
     "math_dapo",
     "geo3k",
+    "chartqa_vcot",
 )
 
 
@@ -55,6 +56,8 @@ def _builtin_preset_for_data_source(data_source: str) -> str | None:
         return "math_dapo"
     if data_source in ["hiyouga/geometry3k"]:
         return "geo3k"
+    if data_source in ["chartqa_vcot", "chartqa"]:
+        return "chartqa_vcot"
     return None
 
 
@@ -76,6 +79,7 @@ def _compute_preset_score(
     preset_name: str,
     solution_str: str,
     ground_truth,
+    extra_info=None,
 ):
     """Invoke a validated built-in preset reward module and return its raw result."""
     if preset_name == "gsm8k":
@@ -99,6 +103,10 @@ def _compute_preset_score(
         from . import geo3k
 
         return geo3k.compute_score(solution_str, ground_truth)
+    if preset_name == "chartqa_vcot":
+        from . import chartqa_vcot
+
+        return chartqa_vcot.compute_score(solution_str, ground_truth, extra_info=extra_info)
     raise NotImplementedError(f"Preset reward function is not implemented for {preset_name=}")
 
 
@@ -137,6 +145,7 @@ def default_compute_score(
         resolved_preset,
         solution_str,
         ground_truth,
+        extra_info=extra_info,
     )
 
     if isinstance(res, dict):
