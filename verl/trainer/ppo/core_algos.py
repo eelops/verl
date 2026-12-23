@@ -2563,3 +2563,7 @@ def compute_policy_loss_bypass_mode(
     pg_metrics.update(rollout_metrics)
 
     return pg_loss, pg_metrics
+
+
+# Register visual-tool advantage estimators ("gapo", "mr_dapo") into ADV_ESTIMATOR_REGISTRY.
+from . import vistool_algos as _vistool_algos  # noqa: E402, F401

@@ -1,0 +1,79 @@
+# VisTool-RL: Multimodal Visual-Tool RL on verl V1
+
+> 中文完整说明（改动 → 数据集 → 完整流程 → TODO）见 [README.zh-CN.md](./README.zh-CN.md)。
+
+End-to-end "Think with Images" reinforcement learning on ChartQA built natively on verl V1 (`ToolAgentLoop` + `ContinuousTokenBuilder` + `FSDP2` + `vLLM AsyncLLM` + `DAPORewardManager`).
+
+## Architecture Overview
+
+| Module | File | Responsibility |
+|---|---|---|
+| Vision Tower Freeze & Adv Metadata | `verl/workers/engine/fsdp/transformer_impl.py`, `verl/trainer/ppo/trainer_utils.py` | Wires `freeze_vision_tower` into FSDP2 module/optimizer construction and forwards `non_tensor_batch` to custom registered estimators. |
+| Visual Manipulation Tools | `verl/experimental/agent_loop/tools/chart_vision_tool.py` | `ChartFocusTool` (`smart_resize` affine-aligned highlight/draw/mask) + annotation-free `ImageCropZoomTool` (Qwen2.5-VL `pixel` default / Qwen3-VL `norm_1000`), pixel-diff no-op guard, and counterfactual `perturbation` switch. |
+| Anti-Hacking RLVR Scorer | `verl/experimental/reward_loop/reward_score/chartqa_vcot.py` | Binary 5% Relaxed Accuracy + strict cardinality & 1-to-1 bipartite matching (blocks `16||16||16` and `Alice||Alice` reward hacking); forwards tool metadata through `DAPORewardManager`. |
+| Multi-Round Advantage Estimators | `verl/trainer/ppo/vistool_algos.py` | Registers `gapo` (difficulty-unbiased group centering) and `mr_dapo` (within-group empirical tool-necessity credit assignment + easy-group conciseness tie-breaker + no-op penalty). |
+
+## Canonical Script & Ablation Matrix
+
+| `ALGO_MODE` | Multi-Turn Tools | Advantage | Purpose |
+|---|---|---|---|
+| `g1_single_dapo` | Off | `grpo` + DAPO (`Clip-Higher`, `token-mean`, `filter_groups`) | Single-turn direct-answer baseline |
+| `g2_vistool_dapo` | On | `grpo` + DAPO | Multi-turn visual tool DAPO |
+| `g3_vistool_gapo` | On | `gapo` + DAPO | Difficulty-unbiased centering |
+| `g4_vistool_mr_dapo` | On | `mr_dapo` + DAPO | Tool-necessity credit assignment + conciseness tie-breaker |
+
+## Data Preparation
+
+All data comes from [ReFocus/ReFocus_Data](https://huggingface.co/datasets/ReFocus/ReFocus_Data).
+
+| File | Content | Size |
+|---|---|---|
+| `images/ChartQA.zip` | ChartQA raw PNG images | ~880 MB |
+| `train_raw_data/train_chartqa_vcot.zip` | VCoT annotations (`train/val/test.jsonl` with `x_values_bbox` / `y_values_bbox`) | ~3.5 MB |
+
+```bash
+mkdir -p ~/data/chartqa && cd ~/data/chartqa
+
+wget -c -O ChartQA.zip \
+  "https://huggingface.co/datasets/ReFocus/ReFocus_Data/resolve/main/images/ChartQA.zip?download=true"
+unzip -q ChartQA.zip
+
+wget -c -O train_chartqa_vcot.zip \
+  "https://huggingface.co/datasets/ReFocus/ReFocus_Data/resolve/main/train_raw_data/train_chartqa_vcot.zip?download=true"
+```
+
+Or with the HF CLI:
+
+```bash
+hf download ReFocus/ReFocus_Data \
+  images/ChartQA.zip train_raw_data/train_chartqa_vcot.zip \
+  --repo-type dataset --local-dir ~/data/chartqa
+```
+
+## Quickstart
+
+1. Preprocess ChartQA-VCoT annotations to verl V1 Parquet:
+
+```bash
+python3 examples/data_preprocess/chartqa_vcot_multiturn_w_tool.py \
+    --input-path ~/data/chartqa/train_chartqa_vcot.zip \
+    --image-root ~/data/chartqa \
+    --local-save-dir ~/data/chartqa_vcot_multiturn_w_tool
+```
+
+2. Run training (switch `ALGO_MODE` for ablations; set `perturbation: raw_copy` or `random_box` in `configs/chart_vision_tools.yaml` for counterfactual visual evaluation):
+
+```bash
+ALGO_MODE=g4_vistool_mr_dapo bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh
+```
+
+3. Run all CPU unit tests locally (no GPU required):
+
+```bash
+pytest -v \
+    tests/workers/engine/fsdp/test_freeze_vision_tower_on_cpu.py \
+    tests/trainer/ppo/test_custom_adv_metadata_on_cpu.py \
+    tests/experimental/agent_loop/tools/test_chart_vision_tool_on_cpu.py \
+    tests/experimental/reward_loop/test_chartqa_vcot_reward_on_cpu.py \
+    tests/trainer/ppo/test_vistool_algos_on_cpu.py
+```
