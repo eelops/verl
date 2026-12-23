@@ -9,7 +9,7 @@
   <a href="https://huggingface.co/datasets/ReFocus/ReFocus_Data"><img src="https://img.shields.io/badge/Dataset-ReFocus%2FReFocus__Data-blue" alt="Dataset"></a>
   <a href="https://github.com/verl-project/verl"><img src="https://img.shields.io/badge/Framework-verl%20V1%20(FSDP2%20%2B%20vLLM)-purple" alt="Framework"></a>
   <a href="https://arxiv.org/abs/2501.05452"><img src="https://img.shields.io/badge/Reference-ReFocus%20(ICML%202025)-red" alt="Paper"></a>
-  <img src="https://img.shields.io/badge/CPU%20Tests-23%2F23%20Passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/CPU%20Tests-24%2F24%20Passing-brightgreen" alt="Tests">
 </p>
 
 <p>
@@ -306,7 +306,7 @@ ALGO_MODE=g4_vistool_mr_dapo bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsd
 
 ## 7. 本地 CPU 单元测试
 
-无需 GPU，本地可直接验证全部 4 个 PR 的核心逻辑与官方 DAPO 回归测试（共 23 项单测）：
+无需 GPU，本地可直接验证全部 4 个 PR 的核心逻辑与官方 DAPO 回归测试（共 24 项单测）：
 
 ```bash
 pytest -v \
@@ -362,7 +362,7 @@ pytest -v \
 
 ## 9. 四阶段工程改动清单
 
-本项目以 4 个原子 PR 增量合入 `feat/vistool-rl` 分支，全部通过 `ruff`、`check_import_boundaries`、`check_license`、`check_docstrings` 及 23 项 CPU 单测：
+本项目以 4 个原子 PR 增量合入 `feat/vistool-rl` 分支，全部通过 `ruff`、`check_import_boundaries`、`check_license`、`check_docstrings` 及 24 项 CPU 单测：
 
 | PR | Commit | 核心文件 | 解决的问题与机制 |
 |---|---|---|---|

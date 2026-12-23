@@ -30,6 +30,7 @@ and faithfulness evaluation.
 
 from __future__ import annotations
 
+import json
 import random
 from typing import Any, Optional
 from uuid import uuid4
@@ -368,11 +369,27 @@ def _extract_source_image(state: dict[str, Any], kwargs: dict[str, Any]) -> Opti
     return None
 
 
+def _coerce_bbox_map(value: Any) -> dict[str, dict[str, Any]]:
+    """Parse bbox metadata stored as a mapping or a Parquet-safe JSON-object string."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): v for k, v in value.items() if isinstance(v, dict)}
+
+
 class ChartFocusTool(BaseTool):
     """Stateful ``BaseTool`` that highlights, boxes, or masks labeled chart regions.
 
     Expects per-trajectory ``create_kwargs`` from ``extra_info.tools_kwargs``:
-    - ``x_values_bbox`` / ``y_values_bbox``: mapping from label string to bbox dict.
+    - ``x_values_bbox`` / ``y_values_bbox``: mapping (or JSON-object string
+      produced by the Parquet preprocessor) from label string to bbox dict.
     - ``orig_size``: ``[orig_width, orig_height]`` of the unresized image.
     """
 
@@ -425,8 +442,8 @@ class ChartFocusTool(BaseTool):
         payload = dict(create_kwargs or {})
         payload.update(kwargs)
         self._instance_dict[inst_id] = {
-            "x_values_bbox": payload.get("x_values_bbox") or {},
-            "y_values_bbox": payload.get("y_values_bbox") or {},
+            "x_values_bbox": _coerce_bbox_map(payload.get("x_values_bbox")),
+            "y_values_bbox": _coerce_bbox_map(payload.get("y_values_bbox")),
             "orig_size": tuple(payload["orig_size"]) if payload.get("orig_size") else None,
             "raw_image": payload.get("raw_image"),
         }

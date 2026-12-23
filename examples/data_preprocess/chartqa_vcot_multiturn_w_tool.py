@@ -21,8 +21,10 @@ or ``train_chartqa_vcot.zip`` and converts each example into the standard
   instructions (fixing legacy column/row vs x_values/y_values template mismatch).
 - ``images``: list of ``{"bytes": ...}`` payloads.
 - ``reward_model``: ``{"style": "rule", "ground_truth": ...}``.
-- ``extra_info.tools_kwargs``: passes ``x_values_bbox``, ``y_values_bbox``, and
-  original image size ``orig_size=[W, H]`` for affine alignment under ``smart_resize``.
+- ``extra_info.tools_kwargs``: passes ``x_values_bbox``, ``y_values_bbox`` as
+  deterministic JSON-object strings (avoiding PyArrow struct inference failures
+  on heterogeneous chart labels or empty maps), and original image size
+  ``orig_size=[W, H]`` for affine alignment under ``smart_resize``.
 """
 
 from __future__ import annotations
@@ -118,13 +120,10 @@ def build_verl_record(
             "tools_kwargs": {
                 "focus_chart_region": {
                     "create_kwargs": {
-                        "x_values_bbox": x_bbox_map,
-                        "y_values_bbox": y_bbox_map,
+                        "x_values_bbox": json.dumps(x_bbox_map, ensure_ascii=False, sort_keys=True),
+                        "y_values_bbox": json.dumps(y_bbox_map, ensure_ascii=False, sort_keys=True),
                         "orig_size": [int(orig_size[0]), int(orig_size[1])],
                     }
-                },
-                "crop_and_zoom": {
-                    "create_kwargs": {},
                 },
             },
         },

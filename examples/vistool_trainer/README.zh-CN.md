@@ -172,23 +172,23 @@ python3 examples/data_preprocess/chartqa_vcot_multiturn_w_tool.py \
     "tools_kwargs": {
       "focus_chart_region": {
         "create_kwargs": {
-          "x_values_bbox": {"Ferrari": {"x1": 5, "y1": 38, "x2": 795, "y2": 72}},
-          "y_values_bbox": {},
+          "x_values_bbox": "{\"Ferrari\": {\"x1\": 5, \"y1\": 38, \"x2\": 795, \"y2\": 72}}",
+          "y_values_bbox": "{}",
           "orig_size": [800, 660]
         }
-      },
-      "crop_and_zoom": {"create_kwargs": {}}
+      }
     }
   }
 }
 ```
 
-四个关键点：
+五个关键点：
 
 1. **prompt 里列出可用轴标签**：模型调 `focus_chart_region` 的 `targets` 必须写对名字（旧模板把 x/y 和 column/row 写反了，这里修正）。
 2. **`ground_truth` 用 `|||` 分隔多答案**：`["Alice", "Bob"]` → `"Alice|||Bob"`，跟阅卷器约定一致。
 3. **必须存 `orig_size`**：图片进 verl 前会被 `qwen_vl_utils.smart_resize` 缩成 28 的倍数（如 `800×660 → 560×448`），但 bbox 还是原图坐标。工具靠 `orig_size` 算缩放比例，否则荧光笔会画到别的行上。
-4. **`need_tools_kwargs: true`**：告诉 `ToolAgentLoop` 在 `create()` 阶段把这些 kwargs 交给工具。
+4. **bbox 存成 JSON 字符串**：每张图的柱子/坐标轴标签名各不相同，空轴还会出现 `{}`；PyArrow 推断 Parquet schema 时会报 `Cannot write struct type 'x_values_bbox' with no child field`。改为 JSON 字符串后该列类型统一为 `string`，`ChartFocusTool.create()` 会自动 `json.loads`（同时兼容直接传 dict）。`crop_and_zoom` 不需要任何 create 参数，直接不写进 `tools_kwargs`（空 struct 同样会触发 Arrow 报错）。
+5. **`need_tools_kwargs: true`**：告诉 `ToolAgentLoop` 在 `create()` 阶段把这些 kwargs 交给工具。
 
 ---
 

@@ -190,6 +190,30 @@ class TestChartVisionToolOnCPU(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rand_img.getpixel((fx, fy)), chart.getpixel((fx, fy)))
         self.assertTrue(images_pixels_changed(chart, rand_img))
 
+    async def test_create_parses_json_string_bbox_metadata(self):
+        """Parquet stores bbox maps as JSON strings; create() must parse strings and still accept dicts."""
+        tool = ChartFocusTool({})
+        inst_id, _ = await tool.create(
+            create_kwargs={
+                "x_values_bbox": "{}",
+                "y_values_bbox": json.dumps(SAMPLE_Y_BBOXES),
+                "orig_size": list(ORIG_CHART_SIZE),
+            }
+        )
+        state = tool._instance_dict[inst_id]
+        self.assertEqual(state["x_values_bbox"], {})
+        self.assertEqual(state["y_values_bbox"], SAMPLE_Y_BBOXES)
+
+        inst_id_dict, _ = await tool.create(
+            create_kwargs={"y_values_bbox": SAMPLE_Y_BBOXES, "orig_size": list(ORIG_CHART_SIZE)}
+        )
+        self.assertEqual(tool._instance_dict[inst_id_dict]["y_values_bbox"], SAMPLE_Y_BBOXES)
+
+        inst_id_bad, _ = await tool.create(create_kwargs={"y_values_bbox": "{not valid json"})
+        self.assertEqual(tool._instance_dict[inst_id_bad]["y_values_bbox"], {})
+        for inst in (inst_id, inst_id_dict, inst_id_bad):
+            await tool.release(inst)
+
     async def test_yaml_registry_and_tool_agent_loop_integration(self):
         """Tools loaded from YAML must execute cleanly via ToolAgentLoop._call_tool and track extra_fields."""
         repo_root = Path(__file__).resolve().parents[4]
@@ -212,7 +236,7 @@ class TestChartVisionToolOnCPU(unittest.IsolatedAsyncioTestCase):
         tools_kwargs = {
             "focus_chart_region": {
                 "create_kwargs": {
-                    "y_values_bbox": SAMPLE_Y_BBOXES,
+                    "y_values_bbox": json.dumps(SAMPLE_Y_BBOXES),
                     "orig_size": list(ORIG_CHART_SIZE),
                 }
             }

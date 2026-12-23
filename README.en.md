@@ -9,7 +9,7 @@
   <a href="https://huggingface.co/datasets/ReFocus/ReFocus_Data"><img src="https://img.shields.io/badge/Dataset-ReFocus%2FReFocus__Data-blue" alt="Dataset"></a>
   <a href="https://github.com/verl-project/verl"><img src="https://img.shields.io/badge/Framework-verl%20V1%20(FSDP2%20%2B%20vLLM)-purple" alt="Framework"></a>
   <a href="https://arxiv.org/abs/2501.05452"><img src="https://img.shields.io/badge/Reference-ReFocus%20(ICML%202025)-red" alt="Paper"></a>
-  <img src="https://img.shields.io/badge/CPU%20Tests-23%2F23%20Passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/CPU%20Tests-24%2F24%20Passing-brightgreen" alt="Tests">
 </p>
 
 <p>
@@ -136,7 +136,7 @@ ALGO_MODE=g4_vistool_mr_dapo bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsd
 
 Set `perturbation` in [chart_vision_tools.yaml](examples/vistool_trainer/configs/chart_vision_tools.yaml) during evaluation (`none` | `raw_copy` | `random_box`) without retraining to verify causal reliance on edited visual pixels (keep `none` during training).
 
-Run all 23 local CPU unit tests (no GPU required):
+Run all 24 local CPU unit tests (no GPU required):
 
 ```bash
 pytest -v \

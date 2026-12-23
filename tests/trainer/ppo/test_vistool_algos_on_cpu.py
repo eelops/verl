@@ -15,6 +15,9 @@
 """CPU unit tests for GAPO, MR.DAPO advantage estimators, and ChartQA V1 preprocessing."""
 
 import io
+import json
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -183,8 +186,24 @@ class TestVisToolAlgosOnCPU(unittest.TestCase):
         self.assertEqual(row["reward_model"]["ground_truth"], "16")
         focus_kwargs = row["extra_info"]["tools_kwargs"]["focus_chart_region"]["create_kwargs"]
         self.assertEqual(focus_kwargs["orig_size"], [800, 660])
-        self.assertIn("Ferrari", focus_kwargs["y_values_bbox"])
+        self.assertIsInstance(focus_kwargs["y_values_bbox"], str)
+        self.assertEqual(json.loads(focus_kwargs["x_values_bbox"]), {})
+        self.assertIn("Ferrari", json.loads(focus_kwargs["y_values_bbox"]))
+        self.assertNotIn("crop_and_zoom", row["extra_info"]["tools_kwargs"])
         self.assertIn("Available y-axis labels", row["prompt"][1]["content"])
+
+        # Regression: heterogeneous labels and empty bbox maps must serialize to Parquet without PyArrow struct errors.
+        from datasets import Dataset
+
+        x_sample = dict(
+            sample, x_values=["Q1", "Q2"], y_values=[], x_values_bbox=[{"x1": 0, "y1": 0, "x2": 10, "y2": 10}] * 2
+        )
+        x_sample["y_values_bbox"] = []
+        row_x = build_verl_record(x_sample, image_bytes=buf.getvalue(), orig_size=(800, 660), split="train", idx=1)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = os.path.join(tmpdir, "train.parquet")
+            Dataset.from_list([row, row_x]).to_parquet(out_path)
+            self.assertTrue(os.path.isfile(out_path))
 
 
 if __name__ == "__main__":
