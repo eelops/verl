@@ -14,21 +14,32 @@
 
 """CPU unit tests for GAPO, MR.DAPO advantage estimators, and ChartQA V1 preprocessing."""
 
+import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
+from omegaconf import OmegaConf
 from PIL import Image
-from tensordict import TensorDict
+from tensordict import NonTensorStack, TensorDict
 
 from examples.data_preprocess.chartqa_vcot_multiturn_w_tool import build_verl_record
 from verl import DataProto
 from verl.trainer.ppo import core_algos
 from verl.trainer.ppo.trainer_utils import compute_advantage
+from verl.trainer.ppo.vistool_algos import (
+    compute_mr_dapo_diagnostics,
+    compute_vistool_step_metrics,
+    extract_reward_extra_info_batch,
+    normalize_extra_fields_rows,
+)
 
 
 def _make_batch(
@@ -62,6 +73,35 @@ def _make_batch(
             "tool_total_calls": np.array(tool_total_calls, dtype=object),
         },
     )
+
+
+def _import_trainer_base_with_stubs():
+    """Import V1 ``trainer_base`` even when optional runtime deps are absent locally."""
+    if "transfer_queue" not in sys.modules and importlib.util.find_spec("transfer_queue") is None:
+        tq_mod = types.ModuleType("transfer_queue")
+
+        class _StubKVBatchMeta:
+            def __init__(self, keys=None, partition_id="train", tags=None):
+                self.keys = keys or []
+                self.partition_id = partition_id
+                self.tags = tags or []
+
+        tq_mod.KVBatchMeta = _StubKVBatchMeta
+        sys.modules["transfer_queue"] = tq_mod
+    if "torchdata" not in sys.modules and importlib.util.find_spec("torchdata") is None:
+        td_mod = types.ModuleType("torchdata")
+        sd_mod = types.ModuleType("torchdata.stateful_dataloader")
+
+        class _StubStatefulDataLoader:
+            pass
+
+        sd_mod.StatefulDataLoader = _StubStatefulDataLoader
+        td_mod.stateful_dataloader = sd_mod
+        sys.modules["torchdata"] = td_mod
+        sys.modules["torchdata.stateful_dataloader"] = sd_mod
+    from verl.trainer.ppo.v1 import trainer_base
+
+    return trainer_base
 
 
 class TestVisToolAlgosOnCPU(unittest.TestCase):
@@ -161,6 +201,269 @@ class TestVisToolAlgosOnCPU(unittest.TestCase):
         self.assertLess(float(mr_adv[0, 0].item()), float(mr_adv[1, 0].item()))
         self.assertAlmostEqual(float(mr_adv[0, 0].item()), -0.1, places=5)
         self.assertAlmostEqual(float(mr_adv[1, 0].item()), 0.0, places=5)
+
+    def test_mr_dapo_excludes_invalid_tool_calls_from_direct_group(self):
+        """Broken tool calls (N) must not count as direct answers (D) in the tool-gain baseline."""
+        # 2 valid-tool rollouts (reward 1.0), 1 broken/no-op tool call (reward 0.0),
+        # 1 direct answer (reward 1.0). Correct direct mean is 1.0 -> tool_gain = 0
+        # (conciseness tie-break). Contaminating D with N would give direct_mean=0.5,
+        # fake tool_gain=+0.5, and wrongly reward tool use.
+        data = _make_batch(
+            rewards=[1.0, 1.0, 0.0, 1.0],
+            uids=["q"] * 4,
+            response_masks=[[1, 1], [1, 1], [1, 1], [1, 1]],
+            tool_valid=[1.0, 1.0, 0.0, 0.0],
+            tool_total_calls=[1.0, 1.0, 1.0, 0.0],
+        )
+        mr_adv = compute_advantage(data, adv_estimator="mr_dapo").batch["advantages"][:, 0]
+
+        # Exact expected values: base = [0.25, 0.25, -0.75, 0.25];
+        # centered conciseness shaping = [-0.1125, -0.1125, 0.0375, 0.1875];
+        # no-op penalty on N row 2 = -0.1.
+        expected = torch.tensor([0.1375, 0.1375, -0.8125, 0.4375])
+        self.assertTrue(torch.allclose(mr_adv, expected, atol=1e-5, rtol=0.0))
+        self.assertGreater(float(mr_adv[3].item()), float(mr_adv[0].item()))
+        self.assertLess(float(mr_adv[2].item()), 0.0)
+
+    def test_mr_dapo_fails_closed_when_tool_metadata_missing_or_malformed(self):
+        """MR.DAPO must raise on missing/non-numeric required metadata instead of degrading silently."""
+        data = _make_batch(
+            rewards=[1.0, 0.0],
+            uids=["q"] * 2,
+            response_masks=[[1, 1], [1, 1]],
+            tool_valid=[1.0, 0.0],
+            tool_total_calls=[1.0, 0.0],
+        )
+        missing_valid = DataProto(
+            batch=data.batch,
+            non_tensor_batch={
+                "uid": data.non_tensor_batch["uid"],
+                "tool_total_calls": np.array([1.0, 0.0], dtype=object),
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "tool_valid"):
+            compute_advantage(missing_valid, adv_estimator="mr_dapo")
+
+        missing_total = DataProto(
+            batch=data.batch,
+            non_tensor_batch={"uid": data.non_tensor_batch["uid"], "tool_valid": np.array([1.0, 0.0], dtype=object)},
+        )
+        with self.assertRaisesRegex(ValueError, "tool_total_calls"):
+            compute_advantage(missing_total, adv_estimator="mr_dapo")
+
+        malformed = _make_batch(
+            rewards=[1.0, 0.0],
+            uids=["q"] * 2,
+            response_masks=[[1, 1], [1, 1]],
+            tool_valid=[None, 0.0],
+            tool_total_calls=[1.0, 0.0],
+        )
+        with self.assertRaisesRegex(ValueError, "tool_valid"):
+            compute_advantage(malformed, adv_estimator="mr_dapo")
+
+        # GAPO does not consume tool metadata and must remain unaffected.
+        gapo_adv = compute_advantage(missing_valid, adv_estimator="gapo").batch["advantages"]
+        self.assertEqual(gapo_adv.shape, data.batch["response_mask"].shape)
+
+    def test_mr_dapo_diagnostics_report_mixed_groups_and_shaping(self):
+        """Diagnostics must measure mixed T/D groups, non-zero shaping share, and mean |shaping|."""
+        data = _make_batch(
+            rewards=[1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+            uids=["mixed"] * 4 + ["direct_only"] * 4,
+            response_masks=[[1, 1]] * 8,
+            tool_valid=[1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            tool_total_calls=[1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        diagnostics = compute_mr_dapo_diagnostics(
+            token_level_rewards=data.batch["token_level_rewards"],
+            response_mask=data.batch["response_mask"],
+            index=data.non_tensor_batch["uid"],
+            non_tensor_batch=data.non_tensor_batch,
+        )
+        self.assertAlmostEqual(diagnostics["train/mr_dapo/mixed_group_rate"], 0.5, places=6)
+        self.assertAlmostEqual(diagnostics["train/mr_dapo/nonzero_shaping_rate"], 0.25, places=6)
+        self.assertAlmostEqual(diagnostics["train/mr_dapo/abs_shaping_mean"], 0.125, places=6)
+
+    def test_extra_fields_normalization_and_step_metrics(self):
+        """V1 extra_fields extraction must handle TQ containers and honor non-padding masks."""
+        rows = [
+            {"reward_extra_info": {"tool_valid": 1.0, "tool_total_calls": 1.0, "acc": 1.0}},
+            {"reward_extra_info": {"tool_valid": 0.0, "tool_total_calls": 1.0, "acc": 0.0}},
+            {"reward_extra_info": {"tool_valid": 0.0, "tool_total_calls": 0.0, "acc": 1.0}},
+            {"reward_extra_info": {"tool_valid": 0.0, "tool_total_calls": 0.0, "acc": 0.0}},
+        ]
+
+        class _LinkedListLike(list):
+            pass
+
+        containers = [
+            rows,
+            np.array(rows, dtype=object),
+            NonTensorStack(*rows),
+            _LinkedListLike(rows),
+        ]
+        for container in containers:
+            normalized = normalize_extra_fields_rows(container)
+            self.assertEqual(normalized, rows)
+            extracted = extract_reward_extra_info_batch(container)
+            self.assertEqual(list(extracted["tool_valid"]), [1.0, 0.0, 0.0, 0.0])
+            self.assertEqual(list(extracted["tool_total_calls"]), [1.0, 1.0, 0.0, 0.0])
+
+        metrics = compute_vistool_step_metrics(
+            NonTensorStack(*rows),
+            non_padding_mask=np.array([True, True, True, False]),
+            response_lengths=np.array([10, 3, 2, 1]),
+        )
+        self.assertAlmostEqual(metrics["train/filtered_tool_valid_rate"], 1.0 / 3.0, places=6)
+        self.assertAlmostEqual(metrics["train/filtered_tool_calls_mean"], 2.0 / 3.0, places=6)
+        self.assertAlmostEqual(metrics["train/filtered_noop_tool_rate"], 1.0 / 3.0, places=6)
+        self.assertAlmostEqual(metrics["train/filtered_direct_rate"], 1.0 / 3.0, places=6)
+        self.assertAlmostEqual(metrics["train/filtered_acc"], 2.0 / 3.0, places=6)
+        self.assertAlmostEqual(metrics["train/filtered_short_response_rate"], 2.0 / 3.0, places=6)
+
+    def test_v1_compute_advantage_unpacks_extra_fields_for_mr_dapo(self):
+        """Regression: V1 _compute_advantage must unpack reward_extra_info so MR.DAPO shaping activates."""
+        trainer_base = _import_trainer_base_with_stubs()
+        bsz, resp_len = 4, 3
+        rewards = [1.0, 1.0, 0.0, 0.0]
+        rm_scores = torch.zeros((bsz, resp_len), dtype=torch.float32)
+        for i, reward in enumerate(rewards):
+            rm_scores[i, -1] = reward
+        extra_rows = [
+            {"reward_extra_info": {"tool_valid": 1.0, "tool_total_calls": 1.0, "acc": 1.0}},
+            {"reward_extra_info": {"tool_valid": 1.0, "tool_total_calls": 1.0, "acc": 1.0}},
+            {"reward_extra_info": {"tool_valid": 0.0, "tool_total_calls": 0.0, "acc": 0.0}},
+            {"reward_extra_info": {"tool_valid": 0.0, "tool_total_calls": 0.0, "acc": 0.0}},
+        ]
+        tq_data = TensorDict(
+            {
+                "uid": NonTensorStack("q", "q", "q", "q"),
+                "response_mask": torch.nested.as_nested_tensor(
+                    [torch.ones(resp_len, dtype=torch.long) for _ in range(bsz)],
+                    layout=torch.jagged,
+                ),
+                "rm_scores": rm_scores,
+                "rollout_log_probs": torch.zeros((bsz, resp_len), dtype=torch.float32),
+                "old_log_probs": torch.zeros((bsz, resp_len), dtype=torch.float32),
+                "ref_log_prob": torch.zeros((bsz, resp_len), dtype=torch.float32),
+                "extra_fields": NonTensorStack(*extra_rows),
+            },
+            batch_size=[bsz],
+        )
+
+        class _StubPPOTrainer(trainer_base.PPOTrainer):
+            def on_step_end(self):
+                pass
+
+            def on_sample_end(self):
+                pass
+
+        def _make_trainer(adv_estimator):
+            trainer = _StubPPOTrainer.__new__(_StubPPOTrainer)
+            trainer.use_critic = False
+            trainer.config = OmegaConf.create(
+                {
+                    "algorithm": {
+                        "adv_estimator": adv_estimator,
+                        "use_kl_in_reward": False,
+                        "gamma": 1.0,
+                        "lam": 1.0,
+                        "norm_adv_by_std_in_grpo": True,
+                    },
+                    "actor_rollout_ref": {"rollout": {"n": 1}},
+                }
+            )
+            return trainer
+
+        class _BatchMeta:
+            def __init__(self, keys):
+                self.keys = keys
+                self.partition_id = "train"
+                self.tags = []
+
+            def __len__(self):
+                return len(self.keys)
+
+        batch = _BatchMeta([f"q_{i}_0" for i in range(bsz)])
+        captured = {}
+
+        def _fake_get(keys, partition_id, select_fields):
+            captured["requested_fields"] = list(select_fields)
+            return tq_data.clone()
+
+        def _fake_put(keys, partition_id, fields):
+            captured["written_fields"] = fields
+            return batch
+
+        with (
+            patch.object(trainer_base.tq, "kv_batch_get", side_effect=_fake_get, create=True),
+            patch.object(trainer_base.tq, "kv_batch_put", side_effect=_fake_put, create=True),
+        ):
+            mr_metrics = {}
+            _make_trainer("mr_dapo")._compute_advantage(batch, mr_metrics)
+            mr_adv = captured["written_fields"]["advantages"].to_padded_tensor(0.0)[:, 0]
+
+            gapo_metrics = {}
+            _make_trainer("gapo")._compute_advantage(batch, gapo_metrics)
+            gapo_adv = captured["written_fields"]["advantages"].to_padded_tensor(0.0)[:, 0]
+
+        self.assertIn("extra_fields", captured["requested_fields"])
+        self.assertTrue(torch.allclose(mr_adv, torch.tensor([1.0, 1.0, -0.5, -0.5]), atol=1e-5, rtol=0.0))
+        self.assertTrue(torch.allclose(gapo_adv, torch.tensor([0.5, 0.5, -0.5, -0.5]), atol=1e-5, rtol=0.0))
+        self.assertGreater(float(mr_adv[0].item()), float(gapo_adv[0].item()))
+        self.assertAlmostEqual(mr_metrics["train/mr_dapo/mixed_group_rate"], 1.0, places=6)
+        self.assertAlmostEqual(mr_metrics["train/mr_dapo/nonzero_shaping_rate"], 0.5, places=6)
+        self.assertAlmostEqual(mr_metrics["train/mr_dapo/abs_shaping_mean"], 0.25, places=6)
+        self.assertEqual(gapo_metrics, {})
+
+    def test_v1_fetch_metric_data_collects_extra_fields_once(self):
+        """_fetch_metric_data must request extra_fields once and return normalized rows for metrics."""
+        trainer_base = _import_trainer_base_with_stubs()
+
+        class _StubPPOTrainer(trainer_base.PPOTrainer):
+            def on_step_end(self):
+                pass
+
+            def on_sample_end(self):
+                pass
+
+        trainer = _StubPPOTrainer.__new__(_StubPPOTrainer)
+        trainer.use_critic = False
+        trainer.global_steps = 1
+        trainer._rollout_moe_lb_metrics_accumulator = None
+        trainer.config = OmegaConf.create(
+            {
+                "algorithm": {"use_kl_in_reward": False},
+                "actor_rollout_ref": {
+                    "rollout": {"moe_load_balance_metrics_interval": 0},
+                    "model": {"mtp": None},
+                },
+            }
+        )
+
+        class _BatchMeta:
+            keys = ["q_0_0", "q_1_0"]
+            partition_id = "train"
+            tags = []
+
+        rows = [
+            {"reward_extra_info": {"tool_valid": 1.0, "tool_total_calls": 1.0, "acc": 1.0}},
+            {"reward_extra_info": {"tool_valid": 0.0, "tool_total_calls": 0.0, "acc": 0.0}},
+        ]
+        requested_fields = []
+
+        def _fake_get(keys, partition_id, select_fields):
+            requested_fields.append(list(select_fields))
+            return {"extra_fields": NonTensorStack(*rows), "dummy": 1}
+
+        with patch.object(trainer_base.tq, "kv_batch_get", side_effect=_fake_get, create=True):
+            result = trainer._fetch_metric_data(_BatchMeta())
+
+        self.assertEqual(len(requested_fields), 1)
+        self.assertEqual(requested_fields[0].count("extra_fields"), 1)
+        self.assertEqual(result["extra_fields"], rows)
+        self.assertEqual(result["spec_decode"], (None, None, None))
+        self.assertNotIn("extra_fields", result["data"])
 
     def test_chartqa_preprocess_record_schema_aligns_with_verl_v1(self):
         """Data preprocess record must match ToolAgentLoop schema and carry orig_size for smart_resize."""

@@ -71,6 +71,12 @@ from verl.trainer.ppo.utils import (
 from verl.trainer.ppo.v1 import tq_schema
 from verl.trainer.ppo.v1.streaming_dataloader import DAPO_FILTERED_REWARD_COUNTS_KEY, resolve_gen_batch_size
 from verl.trainer.ppo.v1.utils import MetricsAggregator, compute_advantage_for_multi_trajectories
+from verl.trainer.ppo.vistool_algos import (
+    compute_mr_dapo_diagnostics,
+    compute_vistool_step_metrics,
+    extract_reward_extra_info_batch,
+    normalize_extra_fields_rows,
+)
 from verl.trainer.utils.debug.metrics import calculate_debug_metrics
 from verl.trainer.utils.skip import SkipManager
 from verl.utils.dataset.dataloader import (
@@ -1703,15 +1709,30 @@ class PPOTrainer(ABC):
 
     def _compute_advantage(self, batch: KVBatchMeta, metrics: dict) -> KVBatchMeta:
         """Compute the advantage of the batch."""
-        fields = ["uid", "response_mask", "rm_scores", "rollout_log_probs", "old_log_probs", "ref_log_prob"]
+        fields = [
+            "uid",
+            "response_mask",
+            "rm_scores",
+            "rollout_log_probs",
+            "old_log_probs",
+            "ref_log_prob",
+            "extra_fields",
+        ]
         if self.use_critic:
             fields.append("values")
         data = tq.kv_batch_get(keys=batch.keys, partition_id=batch.partition_id, select_fields=fields)
 
         response_mask = data["response_mask"]
+        # ``extra_fields`` is a non-tensor per-row column; pop it before
+        # ``to_padded_tensor`` so its dict payloads are not coerced into tensors.
+        extra_fields = data.pop("extra_fields", None)
         data = DataProto(batch=data.to_padded_tensor())
         data.batch["token_level_scores"] = data.batch["rm_scores"]
         data.non_tensor_batch["uid"] = np.array(data.batch.pop("uid").tolist(), dtype=object)
+        # Unpack reward_extra_info (tool_valid, tool_total_calls, acc, ...) so custom
+        # advantage estimators such as MR.DAPO receive the rollout metadata.
+        for key, values in extract_reward_extra_info_batch(extra_fields).items():
+            data.non_tensor_batch.setdefault(key, values)
 
         # 1. apply kl penalty to rewards
         if self.config.algorithm.use_kl_in_reward:
@@ -1735,16 +1756,27 @@ class PPOTrainer(ABC):
             metrics.update(is_metrics)
 
         # 3. compute advantages
+        adv_estimator = self.config.algorithm.adv_estimator
         data = compute_advantage_for_multi_trajectories(
             data,
             batch_keys=batch.keys,
-            adv_estimator=self.config.algorithm.adv_estimator,
+            adv_estimator=adv_estimator,
             gamma=self.config.algorithm.gamma,
             lam=self.config.algorithm.lam,
             num_repeat=self.config.actor_rollout_ref.rollout.n,
             norm_adv_by_std_in_grpo=self.config.algorithm.get("norm_adv_by_std_in_grpo", True),
             config=self.config.algorithm,
         )
+        if str(adv_estimator) == "mr_dapo":
+            metrics.update(
+                compute_mr_dapo_diagnostics(
+                    token_level_rewards=data.batch["token_level_rewards"],
+                    response_mask=data.batch["response_mask"],
+                    index=data.non_tensor_batch.get("uid"),
+                    config=self.config.algorithm,
+                    non_tensor_batch=data.non_tensor_batch,
+                )
+            )
 
         # 4. write nested advantages and returns back to TransferQueue
         fields = ["advantages", "returns"]
@@ -1842,6 +1874,7 @@ class PPOTrainer(ABC):
             "returns",
             "rm_scores",
             "num_turns",
+            "extra_fields",
         ]
         if self.config.algorithm.use_kl_in_reward:
             fields.append("token_level_rewards")
@@ -1857,32 +1890,32 @@ class PPOTrainer(ABC):
             accumulator=self._rollout_moe_lb_metrics_accumulator,
             kv_batch_get=tq.kv_batch_get,
         )
+        # Non-tensor extra_fields are fetched once and shared by the vistool
+        # training diagnostics and (when enabled) speculative-decoding metrics.
+        extra_fields = normalize_extra_fields_rows(data.pop("extra_fields", None))
 
-        # Only fetch speculative decoding stats when rollout writes them.
+        # Only aggregate speculative decoding stats when rollout writes them.
         spec_drafts = spec_accepts = spec_verifies = None
         mtp_config = getattr(self.config.actor_rollout_ref.model, "mtp", None)
         if mtp_config is not None and mtp_config.enable and mtp_config.enable_rollout:
-            spec_data = tq.kv_batch_get(
-                keys=batch.keys,
-                partition_id=batch.partition_id,
-                select_fields=["extra_fields"],
-            )
-            extra_fields = spec_data.pop("extra_fields").tolist()
             # The rollout omits the spec_* stats when the backend does not report
             # per-request spec-decode stats; leave all three as None in that case.
-            if extra_fields and all(
-                isinstance(extra_field, dict) and "spec_num_draft_tokens" in extra_field for extra_field in extra_fields
-            ):
+            if extra_fields and all("spec_num_draft_tokens" in extra_field for extra_field in extra_fields):
                 spec_drafts = [extra_field["spec_num_draft_tokens"] for extra_field in extra_fields]
                 spec_accepts = [extra_field["spec_num_accepted_tokens"] for extra_field in extra_fields]
                 spec_verifies = [extra_field["spec_num_verify_steps"] for extra_field in extra_fields]
-        return {"data": data, "spec_decode": (spec_drafts, spec_accepts, spec_verifies)}
+        return {
+            "data": data,
+            "spec_decode": (spec_drafts, spec_accepts, spec_verifies),
+            "extra_fields": extra_fields,
+        }
 
     def _compute_metrics(self, batch: KVBatchMeta, metric_data: dict, metrics, timing_raw, global_steps, epoch):
         non_padding_mask = np.array([not tag.get("is_padding", False) for tag in batch.tags], dtype=bool)
         moe_lb_metrics_interval = self.config.actor_rollout_ref.rollout.get("moe_load_balance_metrics_interval", 0)
         data = metric_data["data"]
         spec_drafts, spec_accepts, spec_verifies = metric_data["spec_decode"]
+        extra_fields = metric_data.get("extra_fields", [])
 
         num_turns = np.array(data.pop("num_turns").tolist())
         prompt_length = data["prompts"].offsets().diff()
@@ -1934,6 +1967,13 @@ class PPOTrainer(ABC):
                 "training/num_turns/max": num_turns.max(),
                 "training/num_turns/min": num_turns.min(),
             }
+        )
+        metrics.update(
+            compute_vistool_step_metrics(
+                extra_fields,
+                non_padding_mask=non_padding_mask,
+                response_lengths=response_length.detach().cpu().numpy(),
+            )
         )
 
         # 4. per-request speculative-decoding aggregation (same metrics async PPO logs;
