@@ -373,8 +373,10 @@ def _compute_mr_dapo_scalar_advantages(
                 if bool(direct_ok.any().item()):
                     shaping[direct_ok] += conciseness_tie_weight
                     shaping[g_tool] -= conciseness_tie_weight
-                    # Keep tie-breaker zero-mean over the group so baseline stays unbiased.
-                    shaping = shaping - shaping.mean()
+                    # Keep the tie-breaker zero-mean over T and D only so N rows
+                    # receive the no-op penalty without any re-centering bonus.
+                    td_mask = g_tool | g_direct
+                    shaping[td_mask] = shaping[td_mask] - shaping[td_mask].mean()
 
         # 3. Discourage broken/no-op tool calls even if Turn 2 guessed correctly.
         if bool(g_noop.any().item()) and noop_tool_penalty > 0.0:
@@ -420,8 +422,9 @@ def compute_mr_dapo_tool_advantage(
          helped): boosts correct valid-tool rollouts by ``+tool_necessity_weight * delta_g``.
        - If ``delta_g <= 0`` (easy question where direct answering already
          matches or beats tool use): applies a zero-sum conciseness tie-breaker
-         favoring correct direct answers (``+conciseness_tie_weight``) over
-         redundant tool calls (``-conciseness_tie_weight``).
+         over ``T`` and ``D`` only (``+conciseness_tie_weight`` for correct direct
+         answers, ``-conciseness_tie_weight`` for redundant tool calls), leaving
+         ``N`` unaffected before its standalone penalty.
     3. Penalizes ``N`` trajectories (``tool_total_calls > 0`` and
        ``tool_valid == 0``) by ``-noop_tool_penalty``.
 

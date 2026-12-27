@@ -218,10 +218,11 @@ class TestVisToolAlgosOnCPU(unittest.TestCase):
         mr_adv = compute_advantage(data, adv_estimator="mr_dapo").batch["advantages"][:, 0]
 
         # Exact expected values: base = [0.25, 0.25, -0.75, 0.25];
-        # centered conciseness shaping = [-0.1125, -0.1125, 0.0375, 0.1875];
-        # no-op penalty on N row 2 = -0.1.
-        expected = torch.tensor([0.1375, 0.1375, -0.8125, 0.4375])
+        # conciseness shaping centered over T and D only = [-0.10, -0.10, 0.0, +0.20];
+        # N row 2 stays at base -0.75 and receives only its standalone -0.1 penalty.
+        expected = torch.tensor([0.15, 0.15, -0.85, 0.45])
         self.assertTrue(torch.allclose(mr_adv, expected, atol=1e-5, rtol=0.0))
+        self.assertAlmostEqual(float(mr_adv[2].item()), -0.85, places=5)
         self.assertGreater(float(mr_adv[3].item()), float(mr_adv[0].item()))
         self.assertLess(float(mr_adv[2].item()), 0.0)
 
