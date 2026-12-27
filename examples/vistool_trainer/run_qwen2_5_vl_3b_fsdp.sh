@@ -40,6 +40,20 @@ experiment_name=${EXPERIMENT_NAME:-qwen2_5_vl_3b_${ALGO_MODE}_${INFER_BACKEND}_f
 
 REPO_ROOT=$(cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null 2>&1 && pwd)
 TOOL_CONFIG_PATH=${TOOL_CONFIG_PATH:-"$REPO_ROOT/examples/vistool_trainer/configs/chart_vision_tools.yaml"}
+CHAT_TEMPLATE_PATH=${CHAT_TEMPLATE_PATH:-"$REPO_ROOT/examples/vistool_trainer/configs/qwen_vl_tool_chat_template.jinja2"}
+
+# Qwen2.5-VL's stock chat_template ignores the `tools` block, so the model never sees tool schemas.
+# Hydra parses override values as YAML-like strings: wrap this multi-line Jinja template in single
+# quotes and escape embedded single quotes with a backslash (json.dumps would keep \n literally).
+CHAT_TEMPLATE_OVERRIDE=$(python3 -c 'import pathlib, sys; s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"); q = chr(39); sys.stdout.write(q + s.replace(q, chr(92) + q) + q)' "$CHAT_TEMPLATE_PATH")
+HAS_CUSTOM_CHAT_TEMPLATE_OVERRIDE=0
+for arg in "$@"; do
+    case "$arg" in
+        actor_rollout_ref.model.custom_chat_template=*|+actor_rollout_ref.model.custom_chat_template=*)
+            HAS_CUSTOM_CHAT_TEMPLATE_OVERRIDE=1
+            ;;
+    esac
+done
 
 # Map ALGO_MODE ablation toggle to advantage estimator & multi-turn settings.
 case "${ALGO_MODE}" in
@@ -91,6 +105,9 @@ MODEL=(
     actor_rollout_ref.model.use_fused_kernels=True
     actor_rollout_ref.model.enable_gradient_checkpointing=True
 )
+if [ "${HAS_CUSTOM_CHAT_TEMPLATE_OVERRIDE}" -eq 0 ]; then
+    MODEL+=("actor_rollout_ref.model.custom_chat_template=${CHAT_TEMPLATE_OVERRIDE}")
+fi
 
 ACTOR=(
     actor_rollout_ref.actor.strategy=fsdp2

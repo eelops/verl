@@ -77,7 +77,7 @@ python3 examples/data_preprocess/chartqa_vcot_multiturn_w_tool.py \
     --local-save-dir ~/data/chartqa_vcot_multiturn_w_tool
 ```
 
-2. Run training (switch `ALGO_MODE` for ablations; set `perturbation: raw_copy` or `random_box` in `configs/chart_vision_tools.yaml` for counterfactual visual evaluation):
+2. Run training (switch `ALGO_MODE` for ablations; set `perturbation: raw_copy` or `random_box` in `configs/chart_vision_tools.yaml` for counterfactual visual evaluation). The launcher automatically injects `configs/qwen_vl_tool_chat_template.jinja2` into `actor_rollout_ref.model.custom_chat_template` using Hydra-safe single-quote escaping, so Qwen2.5-VL prompts actually contain the `<tools>` schema and `<tool_call>` format instructions:
 
 ```bash
 ALGO_MODE=g4_vistool_mr_dapo bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh
@@ -91,5 +91,7 @@ pytest -v \
     tests/trainer/ppo/test_custom_adv_metadata_on_cpu.py \
     tests/experimental/agent_loop/tools/test_chart_vision_tool_on_cpu.py \
     tests/experimental/reward_loop/test_chartqa_vcot_reward_on_cpu.py \
-    tests/trainer/ppo/test_vistool_algos_on_cpu.py
+    tests/experimental/reward_loop/test_dapo_reward_manager_on_cpu.py \
+    tests/trainer/ppo/test_vistool_algos_on_cpu.py \
+    tests/experimental/agent_loop/tools/test_vistool_chat_template_on_cpu.py
 ```

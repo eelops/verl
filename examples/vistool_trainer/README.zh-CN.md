@@ -203,6 +203,8 @@ ALGO_MODE=g3_vistool_gapo    bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsd
 ALGO_MODE=g4_vistool_mr_dapo bash examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh   # 主力 SOTA
 ```
 
+> 训练脚本会自动读取 `examples/vistool_trainer/configs/qwen_vl_tool_chat_template.jinja2` 并通过 Hydra 单引号转义注入 `actor_rollout_ref.model.custom_chat_template`，让 Qwen2.5-VL 的 prompt 真正包含 `<tools>` 工具声明与 `<tool_call>` 格式说明。
+
 | `ALGO_MODE` | 多轮工具 | 优势函数 | 作用 |
 |---|---|---|---|
 | `g1_single_dapo` | 关 | `grpo` + DAPO | 单轮直答基线 |
@@ -276,7 +278,8 @@ pytest -v \
     tests/experimental/agent_loop/tools/test_chart_vision_tool_on_cpu.py \
     tests/experimental/reward_loop/test_chartqa_vcot_reward_on_cpu.py \
     tests/experimental/reward_loop/test_dapo_reward_manager_on_cpu.py \
-    tests/trainer/ppo/test_vistool_algos_on_cpu.py
+    tests/trainer/ppo/test_vistool_algos_on_cpu.py \
+    tests/experimental/agent_loop/tools/test_vistool_chat_template_on_cpu.py
 ```
 
 ---
@@ -439,6 +442,7 @@ verl/
 │   ├── data_preprocess/chartqa_vcot_multiturn_w_tool.py   # ④ 数据转换
 │   └── vistool_trainer/
 │       ├── configs/chart_vision_tools.yaml        # ② 工具 schema + perturbation 开关
+│       ├── configs/qwen_vl_tool_chat_template.jinja2  # 工具调用 chat 模板（渲染 tools schema）
 │       ├── run_qwen2_5_vl_3b_fsdp.sh              # ④ 4 组消融训练脚本
 │       ├── README.md
 │       └── README.zh-CN.md                        # 本文件
@@ -447,6 +451,7 @@ verl/
     ├── trainer/ppo/test_custom_adv_metadata_on_cpu.py
     ├── experimental/agent_loop/tools/test_chart_vision_tool_on_cpu.py
     ├── experimental/reward_loop/test_chartqa_vcot_reward_on_cpu.py
+    ├── experimental/agent_loop/tools/test_vistool_chat_template_on_cpu.py
     └── trainer/ppo/test_vistool_algos_on_cpu.py
 ```
 
