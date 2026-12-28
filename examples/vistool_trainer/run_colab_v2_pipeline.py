@@ -288,10 +288,11 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
             ROLLOUT_N=4,
             MAX_PROMPT_LENGTH=1536,
             MAX_RESPONSE_LENGTH=2560,
-            PPO_MAX_TOKEN_LEN_PER_GPU=8192,
-            ROLLOUT_GPU_MEM_UTIL=0.40,
+            PPO_MAX_TOKEN_LEN_PER_GPU=4096,
+            ROLLOUT_GPU_MEM_UTIL=0.55,
             PARAM_OFFLOAD="True",
             OPTIM_OFFLOAD="True",
+            MICRO_BSZ_1=True,
         ),
         "L4_24G": dict(
             TRAIN_BATCH_SIZE=4,
@@ -303,6 +304,7 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
             ROLLOUT_GPU_MEM_UTIL=0.35,
             PARAM_OFFLOAD="True",
             OPTIM_OFFLOAD="True",
+            MICRO_BSZ_1=True,
         ),
     }
     cfg = presets[tier]
@@ -320,6 +322,7 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
         {
             "VERL_USE_UV": "0",
             "WANDB_MODE": "disabled",
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             "ALGO_MODE": "g2_vistool_dapo",
             "MODEL_PATH": str(MODEL_DIR),
             "DATA_DIR": str(data_dir),
@@ -348,6 +351,9 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
         f"actor_rollout_ref.model.use_fused_kernels={use_rm_pad}",
         f"actor_rollout_ref.actor.fsdp_config.param_offload={cfg['PARAM_OFFLOAD']}",
         f"actor_rollout_ref.actor.fsdp_config.optimizer_offload={cfg['OPTIM_OFFLOAD']}",
+        "actor_rollout_ref.actor.entropy_from_logits_with_chunking=True",
+        "actor_rollout_ref.rollout.max_model_len=8192",
+        "data.filter_overlong_prompts_workers=8",
         f"trainer.total_training_steps={steps}",
         "trainer.val_before_train=False",
         'trainer.logger=["console"]',
@@ -356,6 +362,15 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
         "+actor_rollout_ref.rollout.engine_kwargs.vllm.mm_encoder_attn_backend=TORCH_SDPA",
         "+actor_rollout_ref.rollout.engine_kwargs.vllm.attention_backend=TRITON_ATTN",
     ]
+    if cfg.get("MICRO_BSZ_1", False):
+        overrides.extend(
+            [
+                "actor_rollout_ref.actor.use_dynamic_bsz=False",
+                "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1",
+                "actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=False",
+                "actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1",
+            ]
+        )
     if not has_flash_attn:
         overrides.append("+actor_rollout_ref.model.override_config.attn_implementation=sdpa")
 
