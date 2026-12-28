@@ -32,6 +32,7 @@ import math
 import os
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -420,73 +421,79 @@ def main() -> None:
     for epoch in range(args.epochs):
         order = list(range(len(examples)))
         random.Random(args.seed + epoch).shuffle(order)
-        for idx in order:
-            if args.max_steps > 0 and opt_step >= args.max_steps:
-                break
-            ex = examples[idx]
-            imgs = materialize_example_images(ex)
-            rendered = processor.apply_chat_template(
-                ex.messages,
-                tools=tool_schemas,
-                tokenize=False,
-                add_generation_prompt=False,
-            )
-            batch = processor(text=[rendered], images=imgs, return_tensors="pt")
-            seq_len = int(batch["input_ids"].shape[1])
-            if seq_len > args.max_seq_len:
-                skipped_overlong += 1
-                continue
-
-            ids_list = batch["input_ids"][0].tolist()
-            labels_list = mask_assistant_only_labels(
-                ids_list,
-                im_start_id=im_start_id,
-                im_end_id=im_end_id,
-                assistant_prefix_ids=assistant_prefix_ids,
-            )
-            sup_tokens = sum(1 for v in labels_list if v != -100)
-            if sup_tokens == 0:
-                continue
-
-            if len(imgs) == 2 and not verified_tool_image:
-                print(
-                    f"[SFT Smoke Check] Verified multi-turn tool-image sample: "
-                    f"traj={ex.traj_type} images=2 seq_len={seq_len} supervised_tokens={sup_tokens}",
-                    flush=True,
+        with ThreadPoolExecutor(max_workers=2) as img_pool:
+            prefetched = img_pool.submit(materialize_example_images, examples[order[0]]) if order else None
+            for pos, idx in enumerate(order):
+                if args.max_steps > 0 and opt_step >= args.max_steps:
+                    break
+                ex = examples[idx]
+                imgs = prefetched.result() if prefetched is not None else materialize_example_images(ex)
+                if pos + 1 < len(order):
+                    prefetched = img_pool.submit(materialize_example_images, examples[order[pos + 1]])
+                else:
+                    prefetched = None
+                rendered = processor.apply_chat_template(
+                    ex.messages,
+                    tools=tool_schemas,
+                    tokenize=False,
+                    add_generation_prompt=False,
                 )
-                verified_tool_image = True
+                batch = processor(text=[rendered], images=imgs, return_tensors="pt")
+                seq_len = int(batch["input_ids"].shape[1])
+                if seq_len > args.max_seq_len:
+                    skipped_overlong += 1
+                    continue
 
-            batch_gpu = {
-                k: (v.to("cuda:0", dtype=torch.bfloat16) if v.is_floating_point() else v.to("cuda:0"))
-                for k, v in batch.items()
-            }
-            batch_gpu["labels"] = torch.tensor([labels_list], dtype=torch.long, device="cuda:0")
+                ids_list = batch["input_ids"][0].tolist()
+                labels_list = mask_assistant_only_labels(
+                    ids_list,
+                    im_start_id=im_start_id,
+                    im_end_id=im_end_id,
+                    assistant_prefix_ids=assistant_prefix_ids,
+                )
+                sup_tokens = sum(1 for v in labels_list if v != -100)
+                if sup_tokens == 0:
+                    continue
 
-            outputs = model(**batch_gpu)
-            loss = outputs.loss / float(args.grad_accum)
-            loss.backward()
-            accum_loss += float(outputs.loss.detach().item())
-            accum_count += 1
-
-            if accum_count >= args.grad_accum:
-                grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
-                optimizer.step()
-                scheduler.step()
-                optimizer.zero_grad(set_to_none=True)
-                opt_step += 1
-                mean_loss = accum_loss / float(accum_count)
-                cur_lr = float(scheduler.get_last_lr()[0])
-                loss_history.append({"step": opt_step, "loss": mean_loss, "grad_norm": grad_norm, "lr": cur_lr})
-                if opt_step == 1 or opt_step % 10 == 0 or opt_step == total_opt_steps:
-                    peak_gb = torch.cuda.max_memory_allocated() / (1024**3)
+                if len(imgs) == 2 and not verified_tool_image:
                     print(
-                        f"[SFT] step={opt_step}/{total_opt_steps} epoch={epoch+1} "
-                        f"loss={mean_loss:.4f} grad_norm={grad_norm:.3f} lr={cur_lr:.2e} "
-                        f"peak_vram={peak_gb:.2f}GB elapsed={time.time()-t0:.1f}s",
+                        f"[SFT Smoke Check] Verified multi-turn tool-image sample: "
+                        f"traj={ex.traj_type} images=2 seq_len={seq_len} supervised_tokens={sup_tokens}",
                         flush=True,
                     )
-                accum_count = 0
-                accum_loss = 0.0
+                    verified_tool_image = True
+
+                batch_gpu = {
+                    k: (v.to("cuda:0", dtype=torch.bfloat16) if v.is_floating_point() else v.to("cuda:0"))
+                    for k, v in batch.items()
+                }
+                batch_gpu["labels"] = torch.tensor([labels_list], dtype=torch.long, device="cuda:0")
+
+                outputs = model(**batch_gpu)
+                loss = outputs.loss / float(args.grad_accum)
+                loss.backward()
+                accum_loss += float(outputs.loss.detach().item())
+                accum_count += 1
+
+                if accum_count >= args.grad_accum:
+                    grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
+                    optimizer.step()
+                    scheduler.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    opt_step += 1
+                    mean_loss = accum_loss / float(accum_count)
+                    cur_lr = float(scheduler.get_last_lr()[0])
+                    loss_history.append({"step": opt_step, "loss": mean_loss, "grad_norm": grad_norm, "lr": cur_lr})
+                    if opt_step == 1 or opt_step % 10 == 0 or opt_step == total_opt_steps:
+                        peak_gb = torch.cuda.max_memory_allocated() / (1024**3)
+                        print(
+                            f"[SFT] step={opt_step}/{total_opt_steps} epoch={epoch+1} "
+                            f"loss={mean_loss:.4f} grad_norm={grad_norm:.3f} lr={cur_lr:.2e} "
+                            f"peak_vram={peak_gb:.2f}GB elapsed={time.time()-t0:.1f}s",
+                            flush=True,
+                        )
+                    accum_count = 0
+                    accum_loss = 0.0
 
         if args.max_steps > 0 and opt_step >= args.max_steps:
             break

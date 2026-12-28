@@ -97,16 +97,32 @@ def _backup_to_drive(src: Path, rel_name: str) -> None:
     print(f"[Drive] Synced {src} -> {dst}", flush=True)
 
 
+def _has_complete_hf_weights(dst: Path) -> bool:
+    if not (dst / "config.json").is_file():
+        return False
+    has_weights = (
+        (dst / "model.safetensors").is_file()
+        or (dst / "model.safetensors.index.json").is_file()
+        or any(dst.glob("model-*.safetensors"))
+    )
+    return has_weights
+
+
 def _restore_from_drive_if_missing(dst: Path, rel_name: str, *, marker: str = "config.json") -> bool:
     """Restore a checkpoint directory or file from Google Drive if missing on local SSD."""
+    def _is_valid_dir(p: Path) -> bool:
+        if marker == "config.json":
+            return _has_complete_hf_weights(p)
+        return (p / marker).is_file()
+
     if marker:
-        if (dst / marker).is_file():
+        if _is_valid_dir(dst):
             return True
     elif dst.is_file():
         return True
 
     mounted_src = DRIVE_ROOT / rel_name
-    if marker and (mounted_src / marker).is_file():
+    if marker and _is_valid_dir(mounted_src):
         print(f"[Drive] Restoring {mounted_src} -> {dst} ...", flush=True)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
@@ -135,7 +151,13 @@ def _restore_from_drive_if_missing(dst: Path, rel_name: str, *, marker: str = "c
                 ],
                 cwd=REPO_DIR,
             )
-            return (dst / marker).is_file() if marker else dst.is_file()
+            if marker:
+                if _is_valid_dir(dst) and (dst / "_UPLOAD_COMPLETE.json").is_file():
+                    return True
+                print(f"[Drive API] Incomplete checkpoint restored at {dst}; ignoring partial copy.", flush=True)
+                shutil.rmtree(dst, ignore_errors=True)
+                return False
+            return dst.is_file()
         except Exception as exc:
             print(f"[Drive API] Restore skipped for {drive_src}: {exc}", flush=True)
 
@@ -325,12 +347,12 @@ def _build_mixed_rl_dataset(
     print(f"[Mixed RL Data] train={len(mix_train)} | fast_val={len(mix_val)} -> {mix_dir}", flush=True)
 
 
-def stage_data() -> None:
+def stage_data(*, include_calc: bool = True) -> None:
     vcot_zip = RAW_DATA_DIR / "train_chartqa_vcot.zip"
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_DIR)
 
-    if not (CALC_DATA_DIR / "train.parquet").is_file():
+    if include_calc and not (CALC_DATA_DIR / "train.parquet").is_file():
         _run(
             [
                 sys.executable,
@@ -435,6 +457,9 @@ def stage_sft(*, smoke: bool = False, epochs: int = 2) -> None:
     env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
     out_dir = OUT_ROOT / ("g1_sft_v2_smoke" if smoke else "g1_sft_v2")
     metrics_json = OUT_ROOT / ("sft_smoke_metrics.json" if smoke else "sft_v2_metrics.json")
+    if not smoke and _restore_from_drive_if_missing(out_dir, "checkpoints/g1_sft_v2", marker="config.json"):
+        print(f"[SFT] Reusing complete checkpoint at {out_dir}; skipping re-training.", flush=True)
+        return
 
     cmd = [
         sys.executable,
@@ -534,6 +559,11 @@ def stage_rl_run(
     save_freq: int,
     merge_hf_name: str = "",
 ) -> None:
+    if merge_hf_name and _restore_from_drive_if_missing(
+        OUT_ROOT / merge_hf_name, f"checkpoints/{merge_hf_name}", marker="config.json"
+    ):
+        print(f"[RL] Reusing complete checkpoint at {OUT_ROOT / merge_hf_name}; skipping {exp_tag}.", flush=True)
+        return
     tier, has_flash_attn = detect_gpu_tier()
     if init_model_dir.parent == OUT_ROOT:
         _restore_from_drive_if_missing(init_model_dir, f"checkpoints/{init_model_dir.name}", marker="config.json")
@@ -830,7 +860,8 @@ def main() -> None:
         elif stage == "download":
             stage_download()
         elif stage == "data":
-            stage_data()
+            need_calc = ("stage0_calc" in args.stages) or ("smoke_rl" in args.stages)
+            stage_data(include_calc=need_calc)
         elif stage == "stage0_calc":
             stage_eval_potential("calc_oracle", CALC_DATA_DIR / "dev.parquet", "stage0_calc_chartqa.json", args.stage0_samples)
         elif stage == "stage0_zoom":

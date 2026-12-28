@@ -147,8 +147,22 @@ def upload_path(service: Any, local_path: Path, drive_rel_path: str) -> int:
         if sub_parts:
             target_folder_id = _ensure_folder(service, parts + sub_parts)
         for fname in sorted(files):
+            if fname == "_UPLOAD_COMPLETE.json":
+                continue
             _upload_single_file(service, Path(root) / fname, target_folder_id)
             count += 1
+    # Upload completion marker LAST so partial/interrupted transfers are never treated as complete.
+    import json as _json
+    import tempfile as _tempfile
+    import time as _time
+
+    with _tempfile.TemporaryDirectory() as td:
+        marker = Path(td) / "_UPLOAD_COMPLETE.json"
+        marker.write_text(
+            _json.dumps({"files_uploaded": count, "completed_at_utc": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())}),
+            encoding="utf-8",
+        )
+        _upload_single_file(service, marker, base_folder_id)
     return count
 
 
