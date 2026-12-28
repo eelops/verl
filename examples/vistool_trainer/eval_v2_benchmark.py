@@ -137,10 +137,12 @@ async def _exec_tool_call(
 
     if tool_name in ("zoom_in", "crop_and_zoom"):
         extra = row.get("extra_info") or {}
+        orig_sz = extra.get("orig_size")
+        thumb_sz = extra.get("thumb_size")
         create_kw = {
             "raw_image_path": extra.get("orig_image_path", ""),
-            "orig_size": extra.get("orig_size"),
-            "thumb_size": extra.get("thumb_size"),
+            "orig_size": [int(v) for v in orig_sz] if (orig_sz is not None and len(orig_sz) == 2) else None,
+            "thumb_size": [int(v) for v in thumb_sz] if (thumb_sz is not None and len(thumb_sz) == 2) else None,
         }
         iid, _ = await zoom_tool.create(create_kwargs=create_kw)
         try:

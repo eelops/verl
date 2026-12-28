@@ -804,12 +804,14 @@ class ImageCropZoomTool(BaseTool):
         inst_id = instance_id or str(uuid4())
         payload = dict(create_kwargs or {})
         payload.update(kwargs)
+        orig_sz = payload.get("orig_size")
+        thumb_sz = payload.get("thumb_size")
         self._instance_dict[inst_id] = {
             "raw_image": payload.get("raw_image"),
             "raw_image_path": payload.get("raw_image_path"),
             "raw_image_bytes": payload.get("raw_image_bytes"),
-            "orig_size": tuple(payload["orig_size"]) if payload.get("orig_size") else None,
-            "thumb_size": tuple(payload["thumb_size"]) if payload.get("thumb_size") else None,
+            "orig_size": tuple(int(v) for v in orig_sz) if (orig_sz is not None and len(orig_sz) == 2) else None,
+            "thumb_size": tuple(int(v) for v in thumb_sz) if (thumb_sz is not None and len(thumb_sz) == 2) else None,
         }
         return inst_id, ToolResponse()
 
