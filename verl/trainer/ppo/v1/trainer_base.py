@@ -1258,6 +1258,17 @@ class PPOTrainer(ABC):
         filename = os.path.join(dump_path, f"{global_steps}.jsonl")
 
         n = len(inputs)
+        for field_name, field_values in (
+            ("output", outputs),
+            ("gts", gts),
+            ("score", scores),
+        ):
+            if len(field_values) != n:
+                raise ValueError(
+                    f"Length mismatch when dumping generations for field '{field_name}': "
+                    f"expected {n}, got {len(field_values)}."
+                )
+
         base_data = {
             "input": inputs,
             "output": outputs,
@@ -1267,8 +1278,12 @@ class PPOTrainer(ABC):
         }
 
         for k, v in reward_extra_infos_dict.items():
-            if len(v) == n:
-                base_data[k] = v
+            if len(v) != n:
+                raise ValueError(
+                    f"Length mismatch when dumping generations for reward_extra_info field '{k}': "
+                    f"expected {n}, got {len(v)}."
+                )
+            base_data[k] = v
 
         def json_encode_default(obj):
             if isinstance(obj, np.integer):
@@ -1281,7 +1296,7 @@ class PPOTrainer(ABC):
                 return obj.tolist()
             raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
-        with open(filename, "w") as f:
+        with open(filename, "w", encoding="utf-8") as f:
             for i in range(n):
                 entry = {k: v[i] for k, v in base_data.items()}
                 f.write(json.dumps(entry, ensure_ascii=False, default=json_encode_default) + "\n")

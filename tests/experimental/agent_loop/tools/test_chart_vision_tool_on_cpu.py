@@ -165,30 +165,172 @@ class TestChartVisionToolOnCPU(unittest.IsolatedAsyncioTestCase):
         """raw_copy must leave pixels identical; random_box must highlight a distractor row instead."""
         chart = _make_synthetic_bar_chart()
 
-        raw_img, raw_valid, _ = apply_chart_focus(
+        none_img, none_valid, none_msg = apply_chart_focus(
+            chart,
+            targets=["Ferrari"],
+            bbox_map=SAMPLE_Y_BBOXES,
+            mode="highlight",
+            perturbation="none",
+        )
+        raw_diag: dict = {}
+        raw_img, raw_valid, raw_msg = apply_chart_focus(
             chart,
             targets=["Ferrari"],
             bbox_map=SAMPLE_Y_BBOXES,
             mode="highlight",
             perturbation="raw_copy",
+            diagnostics_out=raw_diag,
         )
+        self.assertTrue(none_valid)
         self.assertTrue(raw_valid)
         self.assertFalse(images_pixels_changed(chart, raw_img))
+        self.assertEqual(raw_msg, none_msg)
+        self.assertNotIn("counterfactual", raw_msg)
+        self.assertFalse(raw_diag["perturbation_degenerate"])
+        self.assertIsNone(raw_diag["random_box_iou"])
 
-        rand_img, rand_valid, _ = apply_chart_focus(
+        rand_diag: dict = {}
+        rand_img, rand_valid, rand_msg = apply_chart_focus(
             chart,
             targets=["Ferrari"],
             bbox_map=SAMPLE_Y_BBOXES,
             mode="highlight",
             perturbation="random_box",
             rng=random.Random(0),
+            diagnostics_out=rand_diag,
         )
         self.assertTrue(rand_valid)
+        self.assertEqual(rand_msg, none_msg)
+        self.assertFalse(rand_diag["perturbation_degenerate"])
+        self.assertEqual(rand_diag["random_box_iou"], 0.0)
         # Ferrari center pixel must stay unedited because random_box chose a distractor.
         ferrari = SAMPLE_Y_BBOXES["Ferrari"]
         fx, fy = (ferrari["x1"] + ferrari["x2"]) // 2, (ferrari["y1"] + ferrari["y2"]) // 2
         self.assertEqual(rand_img.getpixel((fx, fy)), chart.getpixel((fx, fy)))
         self.assertTrue(images_pixels_changed(chart, rand_img))
+        self.assertIsNotNone(none_img)
+
+    def test_counterfactual_text_parity_and_noop_boundary_parity(self):
+        """All perturbation modes must share identical messages and no-op rejection boundaries."""
+        chart = _make_synthetic_bar_chart()
+
+        # 1. Focus mode message parity for highlight / draw / mask.
+        for mode in ("highlight", "draw", "mask"):
+            msgs = []
+            for pert in ("none", "raw_copy", "random_box"):
+                img, valid, msg = apply_chart_focus(
+                    chart,
+                    targets=["Ferrari"],
+                    bbox_map=SAMPLE_Y_BBOXES,
+                    mode=mode,
+                    perturbation=pert,
+                )
+                self.assertTrue(valid, f"{mode}/{pert}: {msg}")
+                self.assertIsNotNone(img)
+                msgs.append(msg)
+            self.assertEqual(msgs[0], msgs[1])
+            self.assertEqual(msgs[0], msgs[2])
+
+        # 2. Mask all labels must be rejected identically under raw_copy and random_box too.
+        for pert in ("none", "raw_copy", "random_box"):
+            img, valid, _ = apply_chart_focus(
+                chart,
+                targets=list(SAMPLE_Y_BBOXES.keys()),
+                bbox_map=SAMPLE_Y_BBOXES,
+                mode="mask",
+                perturbation=pert,
+            )
+            self.assertFalse(valid)
+            self.assertIsNone(img)
+
+        # 3. Zero-area bbox producing no pixel change must be rejected under raw_copy too.
+        zero_bboxes = {"Zero": {"x1": 10, "y1": 10, "x2": 10, "y2": 10}}
+        for pert in ("none", "raw_copy", "random_box"):
+            img, valid, _ = apply_chart_focus(chart, targets=["Zero"], bbox_map=zero_bboxes, perturbation=pert)
+            self.assertFalse(valid)
+            self.assertIsNone(img)
+
+        # 4. Crop message parity (requested orig_box + expected zoomed size) and full-frame no-op parity.
+        crop_msgs = []
+        for pert in ("none", "raw_copy", "random_box"):
+            cropped, valid, msg = apply_crop_and_zoom(
+                chart, [5, 38, 795, 72], coord_space="pixel", min_output_side=224, perturbation=pert
+            )
+            self.assertTrue(valid, f"crop/{pert}: {msg}")
+            self.assertIsNotNone(cropped)
+            self.assertNotIn("counterfactual", msg)
+            crop_msgs.append(msg)
+        self.assertEqual(crop_msgs[0], crop_msgs[1])
+        self.assertEqual(crop_msgs[0], crop_msgs[2])
+
+        for pert in ("none", "raw_copy", "random_box"):
+            noop_img, noop_valid, _ = apply_crop_and_zoom(chart, [0, 0, 800, 660], perturbation=pert)
+            self.assertFalse(noop_valid)
+            self.assertIsNone(noop_img)
+
+    async def test_random_box_determinism_and_degeneracy_extra_fields(self):
+        """random_box must be deterministic across calls/workers and log degeneracy + IoU on extra_fields."""
+        chart = _make_synthetic_bar_chart()
+
+        # 1. Focus random_box determinism independent of global random state and dict key order.
+        reversed_bboxes = dict(reversed(list(SAMPLE_Y_BBOXES.items())))
+        random.seed(1)
+        img_a, ok_a, _ = apply_chart_focus(
+            chart, targets=["Ferrari"], bbox_map=SAMPLE_Y_BBOXES, perturbation="random_box"
+        )
+        random.seed(99999)
+        img_b, ok_b, _ = apply_chart_focus(
+            chart, targets=["Ferrari"], bbox_map=reversed_bboxes, perturbation="random_box"
+        )
+        self.assertTrue(ok_a and ok_b)
+        self.assertEqual(img_a.tobytes(), img_b.tobytes())
+
+        # 2. Single-label bbox_map triggers focus random_box degeneracy -> recorded on agent_data.extra_fields.
+        focus_tool = ChartFocusTool({"perturbation": "random_box"})
+        single_bbox = {"Ferrari": SAMPLE_Y_BBOXES["Ferrari"]}
+        inst_id, _ = await focus_tool.create(
+            create_kwargs={"y_values_bbox": json.dumps(single_bbox), "orig_size": list(ORIG_CHART_SIZE)}
+        )
+        agent_focus = _FakeAgentData(image_data=[chart])
+        resp, _, metrics = await focus_tool.execute(
+            inst_id, {"axis": "y", "targets": ["Ferrari"], "mode": "highlight"}, agent_data=agent_focus
+        )
+        await focus_tool.release(inst_id)
+        self.assertTrue(metrics["tool_valid"])
+        self.assertTrue(metrics["perturbation_degenerate"])
+        self.assertEqual(metrics["random_box_iou"], 1.0)
+        self.assertTrue(agent_focus.extra_fields["vistool_perturbation_degenerate"])
+        self.assertEqual(agent_focus.extra_fields["vistool_random_box_iou"], 1.0)
+        self.assertEqual(resp.text, "Focused on ['Ferrari'] using highlight.")
+
+        # 3. Crop random_box determinism and min-IoU placement for a wide bar strip.
+        random.seed(7)
+        diag_strip_a: dict = {}
+        crop_a, ok_ca, msg_ca = apply_crop_and_zoom(
+            chart, [5, 38, 795, 72], perturbation="random_box", diagnostics_out=diag_strip_a
+        )
+        random.seed(123456)
+        diag_strip_b: dict = {}
+        crop_b, ok_cb, msg_cb = apply_crop_and_zoom(
+            chart, [5, 38, 795, 72], perturbation="random_box", diagnostics_out=diag_strip_b
+        )
+        self.assertTrue(ok_ca and ok_cb)
+        self.assertEqual(crop_a.tobytes(), crop_b.tobytes())
+        self.assertEqual(msg_ca, msg_cb)
+        self.assertEqual(diag_strip_a["random_box_iou"], 0.0)
+        self.assertFalse(diag_strip_a["perturbation_degenerate"])
+
+        # 4. Huge crop box unavoidably overlaps -> flagged as degenerate with recorded IoU > 0.5.
+        crop_tool = ImageCropZoomTool({"perturbation": "random_box", "coord_space": "pixel"})
+        crop_inst, _ = await crop_tool.create()
+        agent_crop = _FakeAgentData(image_data=[chart])
+        _, _, crop_metrics = await crop_tool.execute(crop_inst, {"bbox_2d": [0, 0, 750, 600]}, agent_data=agent_crop)
+        await crop_tool.release(crop_inst)
+        self.assertTrue(crop_metrics["tool_valid"])
+        self.assertTrue(crop_metrics["perturbation_degenerate"])
+        self.assertGreater(crop_metrics["random_box_iou"], 0.5)
+        self.assertTrue(agent_crop.extra_fields["vistool_perturbation_degenerate"])
+        self.assertGreater(agent_crop.extra_fields["vistool_random_box_iou"], 0.5)
 
     async def test_create_parses_json_string_bbox_metadata(self):
         """Parquet stores bbox maps as JSON strings; create() must parse strings and still accept dicts."""

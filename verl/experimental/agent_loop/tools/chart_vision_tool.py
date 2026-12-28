@@ -30,6 +30,7 @@ and faithfulness evaluation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 from typing import Any, Optional
@@ -49,6 +50,76 @@ from verl.experimental.agent_loop.tools.schemas import (
 VALID_FOCUS_MODES = ("highlight", "draw", "mask")
 VALID_PERTURBATIONS = ("none", "raw_copy", "random_box")
 VALID_COORD_SPACES = ("norm_1000", "norm_01", "pixel")
+RANDOM_BOX_DEGENERATE_IOU_THRESHOLD = 0.5
+RANDOM_BOX_MAX_CANDIDATES = 32
+
+
+def _derive_deterministic_rng(payload: bytes) -> random.Random:
+    """Create a cross-run deterministic PRNG seeded from a SHA-256 content digest."""
+    digest = hashlib.sha256(payload).digest()
+    return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+def _box_iou(box_a: tuple[int, int, int, int], box_b: tuple[int, int, int, int]) -> float:
+    """Compute intersection-over-union between two ``(x1, y1, x2, y2)`` pixel boxes."""
+    ix1 = max(box_a[0], box_b[0])
+    iy1 = max(box_a[1], box_b[1])
+    ix2 = min(box_a[2], box_b[2])
+    iy2 = min(box_a[3], box_b[3])
+    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+    area_a = max(0, box_a[2] - box_a[0]) * max(0, box_a[3] - box_a[1])
+    area_b = max(0, box_b[2] - box_b[0]) * max(0, box_b[3] - box_b[1])
+    union = area_a + area_b - inter
+    return float(inter / union) if union > 0 else 0.0
+
+
+def _compute_zoomed_size(size: tuple[int, int], min_output_side: int) -> tuple[int, int]:
+    """Compute the upscaled ``(width, height)`` target size for ``crop_and_zoom``."""
+    width, height = size
+    min_side = min(width, height)
+    if min_output_side > 0 and 0 < min_side < min_output_side:
+        scale = min_output_side / float(min_side)
+        return (max(28, int(round(width * scale))), max(28, int(round(height * scale))))
+    return (width, height)
+
+
+def _render_chart_focus(
+    base_rgb: Image.Image,
+    active_keys: list[str],
+    bbox_map: dict[str, dict[str, Any]],
+    *,
+    mode: str,
+    orig_size: Optional[tuple[int, int]],
+) -> Optional[Image.Image]:
+    """Render a focus overlay (``highlight``, ``draw``, or ``mask``) onto a copy of ``base_rgb``."""
+    if mode == "mask":
+        keys_to_mask = [k for k in bbox_map if k not in active_keys]
+        if not keys_to_mask:
+            return None
+        edited = base_rgb.copy()
+        draw = ImageDraw.Draw(edited)
+        for key in keys_to_mask:
+            box = scale_bbox_to_image(bbox_map[key], orig_size, edited.size)
+            if box[2] > box[0] and box[3] > box[1]:
+                draw.rectangle(box, fill="white")
+        return edited
+    if mode == "draw":
+        edited = base_rgb.copy()
+        draw = ImageDraw.Draw(edited)
+        line_width = max(3, int(round(min(edited.size) * 0.008)))
+        for key in active_keys:
+            box = scale_bbox_to_image(bbox_map[key], orig_size, edited.size)
+            if box[2] > box[0] and box[3] > box[1]:
+                draw.rectangle(box, outline=(255, 0, 0), width=line_width)
+        return edited
+    base_rgba = base_rgb.convert("RGBA")
+    overlay = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for key in active_keys:
+        box = scale_bbox_to_image(bbox_map[key], orig_size, base_rgba.size)
+        if box[2] > box[0] and box[3] > box[1]:
+            draw.rectangle(box, fill=(255, 0, 0, 64), outline=(255, 0, 0, 180), width=2)
+    return Image.alpha_composite(base_rgba, overlay).convert("RGB")
 
 
 def scale_bbox_to_image(
@@ -208,6 +279,7 @@ def apply_chart_focus(
     orig_size: Optional[tuple[int, int]] = None,
     perturbation: str = "none",
     rng: Optional[random.Random] = None,
+    diagnostics_out: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[Image.Image], bool, str]:
     """Apply highlight, red-box draw, or background masking to selected chart elements.
 
@@ -222,10 +294,16 @@ def apply_chart_focus(
             ``"raw_copy"`` (return unedited copy), or ``"random_box"`` (edit a
             distractor element instead of ``targets``).
         rng: Optional ``random.Random`` instance for deterministic ``"random_box"``.
+            When omitted, a cross-run deterministic PRNG is derived via SHA-256
+            from the chart bbox metadata and target request.
+        diagnostics_out: Optional dict populated with counterfactual diagnostics
+            (``perturbation``, ``perturbation_degenerate``, ``random_box_iou``).
 
     Returns:
         Tuple ``(edited_image, valid_edit, status_message)``. When ``valid_edit``
         is ``False``, ``edited_image`` is ``None`` to enforce no-op interception.
+        Valid calls return an identical ``status_message`` across all
+        ``perturbation`` modes to prevent text-channel leakage.
     """
     if mode not in VALID_FOCUS_MODES:
         return None, False, f"Invalid mode {mode!r}; expected one of {VALID_FOCUS_MODES}."
@@ -239,48 +317,95 @@ def apply_chart_focus(
         return None, False, f"None of targets {targets!r} matched available labels {list(bbox_map.keys())[:10]}."
 
     base_rgb = image.convert("RGB")
-    if perturbation == "raw_copy":
-        return base_rgb.copy(), True, f"Applied {mode} on {matched_keys} (counterfactual=raw_copy)."
+    if mode == "mask" and not [k for k in bbox_map if k not in matched_keys]:
+        return None, False, "Masking requested with all available labels selected results in a no-op."
 
-    active_keys = matched_keys
-    if perturbation == "random_box":
-        distractors = [k for k in bbox_map if k not in matched_keys]
-        if distractors:
-            chooser = rng if rng is not None else random
-            active_keys = [chooser.choice(distractors)]
-
-    if mode == "mask":
-        keys_to_mask = [k for k in bbox_map if k not in active_keys]
-        if not keys_to_mask:
-            return None, False, "Masking requested with all available labels selected results in a no-op."
-        edited = base_rgb.copy()
-        draw = ImageDraw.Draw(edited)
-        for key in keys_to_mask:
-            box = scale_bbox_to_image(bbox_map[key], orig_size, edited.size)
-            if box[2] > box[0] and box[3] > box[1]:
-                draw.rectangle(box, fill="white")
-    elif mode == "draw":
-        edited = base_rgb.copy()
-        draw = ImageDraw.Draw(edited)
-        line_width = max(3, int(round(min(edited.size) * 0.008)))
-        for key in active_keys:
-            box = scale_bbox_to_image(bbox_map[key], orig_size, edited.size)
-            if box[2] > box[0] and box[3] > box[1]:
-                draw.rectangle(box, outline=(255, 0, 0), width=line_width)
-    else:  # highlight
-        base_rgba = base_rgb.convert("RGBA")
-        overlay = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        for key in active_keys:
-            box = scale_bbox_to_image(bbox_map[key], orig_size, base_rgba.size)
-            if box[2] > box[0] and box[3] > box[1]:
-                draw.rectangle(box, fill=(255, 0, 0, 64), outline=(255, 0, 0, 180), width=2)
-        edited = Image.alpha_composite(base_rgba, overlay).convert("RGB")
-
-    if not images_pixels_changed(base_rgb, edited):
+    # Validate against the faithful edit first so raw_copy and random_box share
+    # the exact same validity/no-op rejection boundary as none.
+    faithful_edited = _render_chart_focus(base_rgb, matched_keys, bbox_map, mode=mode, orig_size=orig_size)
+    if faithful_edited is None or not images_pixels_changed(base_rgb, faithful_edited):
         return None, False, f"Visual edit ({mode}) on {matched_keys} produced no visible pixel change."
 
-    return edited, True, f"Focused on {matched_keys} using {mode}."
+    canonical_msg = f"Focused on {matched_keys} using {mode}."
+
+    if perturbation == "raw_copy":
+        if diagnostics_out is not None:
+            diagnostics_out.update(
+                {
+                    "perturbation": perturbation,
+                    "perturbation_degenerate": False,
+                    "random_box_iou": None,
+                }
+            )
+        return base_rgb.copy(), True, canonical_msg
+
+    if perturbation == "none":
+        if diagnostics_out is not None:
+            diagnostics_out.update(
+                {
+                    "perturbation": perturbation,
+                    "perturbation_degenerate": False,
+                    "random_box_iou": None,
+                }
+            )
+        return faithful_edited, True, canonical_msg
+
+    # Counterfactual random_box: focus a valid distractor label deterministically.
+    target_boxes = [scale_bbox_to_image(bbox_map[k], orig_size, base_rgb.size) for k in matched_keys]
+    valid_distractors: list[str] = []
+    for key in sorted(bbox_map):
+        if key in matched_keys:
+            continue
+        box = scale_bbox_to_image(bbox_map[key], orig_size, base_rgb.size)
+        if box[2] > box[0] and box[3] > box[1]:
+            valid_distractors.append(key)
+
+    if rng is not None:
+        chooser = rng
+    else:
+        seed_payload = json.dumps(
+            {
+                "tool": "focus_chart_region",
+                "mode": mode,
+                "matched": matched_keys,
+                "bboxes": [(k, bbox_map[k]) for k in sorted(bbox_map)],
+                "orig_size": list(orig_size) if orig_size is not None else None,
+                "img_size": list(base_rgb.size),
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode("utf-8")
+        chooser = _derive_deterministic_rng(seed_payload)
+
+    edited: Optional[Image.Image] = None
+    degenerate = True
+    random_box_iou = 1.0
+    if valid_distractors:
+        candidates = list(valid_distractors)
+        chooser.shuffle(candidates)
+        for cand_key in candidates:
+            cand_edited = _render_chart_focus(base_rgb, [cand_key], bbox_map, mode=mode, orig_size=orig_size)
+            if cand_edited is not None and images_pixels_changed(base_rgb, cand_edited):
+                cand_box = scale_bbox_to_image(bbox_map[cand_key], orig_size, base_rgb.size)
+                random_box_iou = max((_box_iou(tb, cand_box) for tb in target_boxes), default=0.0)
+                degenerate = random_box_iou > RANDOM_BOX_DEGENERATE_IOU_THRESHOLD
+                edited = cand_edited
+                break
+
+    if edited is None:
+        edited = faithful_edited
+        degenerate = True
+        random_box_iou = 1.0
+
+    if diagnostics_out is not None:
+        diagnostics_out.update(
+            {
+                "perturbation": perturbation,
+                "perturbation_degenerate": degenerate,
+                "random_box_iou": float(random_box_iou),
+            }
+        )
+    return edited, True, canonical_msg
 
 
 def apply_crop_and_zoom(
@@ -291,6 +416,7 @@ def apply_crop_and_zoom(
     min_output_side: int = 224,
     perturbation: str = "none",
     rng: Optional[random.Random] = None,
+    diagnostics_out: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[Image.Image], bool, str]:
     """Crop a region from ``image`` and upscale small crops for legible reading.
 
@@ -301,57 +427,142 @@ def apply_crop_and_zoom(
         min_output_side: Upscale crops whose shorter side is below this threshold.
         perturbation: Counterfactual mode (``"none"``, ``"raw_copy"``, ``"random_box"``).
         rng: Optional ``random.Random`` for deterministic counterfactual crops.
+            When omitted, a cross-run deterministic PRNG is derived via SHA-256
+            from the image content and requested box.
+        diagnostics_out: Optional dict populated with counterfactual diagnostics
+            (``perturbation``, ``perturbation_degenerate``, ``random_box_iou``).
 
     Returns:
-        Tuple ``(cropped_image, valid_edit, status_message)``.
+        Tuple ``(cropped_image, valid_edit, status_message)``. Valid calls
+        return an identical ``status_message`` based on the requested box and
+        expected zoomed size across all ``perturbation`` modes.
     """
     if perturbation not in VALID_PERTURBATIONS:
         return None, False, f"Invalid perturbation {perturbation!r}; expected one of {VALID_PERTURBATIONS}."
 
     base_rgb = image.convert("RGB")
     try:
-        box = resolve_crop_bbox(bbox_2d, base_rgb.size, coord_space=coord_space)
+        orig_box = resolve_crop_bbox(bbox_2d, base_rgb.size, coord_space=coord_space)
     except ValueError as exc:
         return None, False, str(exc)
 
+    # Reject full-frame no-op crops (>= 98% area) before counterfactual branching
+    # so raw_copy and random_box share the exact same validity boundary as none.
+    orig_area = float(base_rgb.size[0] * base_rgb.size[1])
+    crop_area = float((orig_box[2] - orig_box[0]) * (orig_box[3] - orig_box[1]))
+    if orig_area > 0 and (crop_area / orig_area) >= 0.98:
+        return None, False, f"Crop box {orig_box} covers nearly the entire image (no-op rejected)."
+
+    expected_size = _compute_zoomed_size((orig_box[2] - orig_box[0], orig_box[3] - orig_box[1]), min_output_side)
+    canonical_msg = f"Cropped and zoomed region {orig_box} -> size {expected_size}."
+
     if perturbation == "raw_copy":
-        return base_rgb.copy(), True, f"Cropped region {box} (counterfactual=raw_copy)."
+        if diagnostics_out is not None:
+            diagnostics_out.update(
+                {
+                    "perturbation": perturbation,
+                    "perturbation_degenerate": False,
+                    "random_box_iou": None,
+                }
+            )
+        return base_rgb.copy(), True, canonical_msg
+
+    active_box = orig_box
+    degenerate = False
+    random_box_iou: Optional[float] = None
 
     if perturbation == "random_box":
-        chooser = rng if rng is not None else random
         w, h = base_rgb.size
-        crop_w = max(min(28, w), box[2] - box[0])
-        crop_h = max(min(28, h), box[3] - box[1])
-        rx1 = chooser.randint(0, max(0, w - crop_w))
-        ry1 = chooser.randint(0, max(0, h - crop_h))
-        box = (rx1, ry1, min(w, rx1 + crop_w), min(h, ry1 + crop_h))
+        crop_w = max(min(28, w), orig_box[2] - orig_box[0])
+        crop_h = max(min(28, h), orig_box[3] - orig_box[1])
+        max_x = max(0, w - crop_w)
+        max_y = max(0, h - crop_h)
 
-    # Reject full-frame no-op crops covering >= 98% of original image area.
-    orig_area = float(base_rgb.size[0] * base_rgb.size[1])
-    crop_area = float((box[2] - box[0]) * (box[3] - box[1]))
-    if orig_area > 0 and (crop_area / orig_area) >= 0.98:
-        return None, False, f"Crop box {box} covers nearly the entire image (no-op rejected)."
+        if rng is not None:
+            chooser = rng
+        else:
+            thumb = base_rgb.resize((16, 16), resample=Image.Resampling.BILINEAR).tobytes()
+            seed_payload = f"crop_and_zoom|{w}x{h}|{orig_box}|".encode() + thumb
+            chooser = _derive_deterministic_rng(seed_payload)
 
-    cropped = base_rgb.crop(box)
-    min_side = min(cropped.size)
-    if min_output_side > 0 and 0 < min_side < min_output_side:
-        scale = min_output_side / float(min_side)
-        new_size = (max(28, int(round(cropped.size[0] * scale))), max(28, int(round(cropped.size[1] * scale))))
-        cropped = cropped.resize(new_size, resample=Image.Resampling.BICUBIC)
+        best_box = orig_box
+        best_iou = 2.0
+        for _ in range(RANDOM_BOX_MAX_CANDIDATES):
+            rx1 = chooser.randint(0, max_x)
+            ry1 = chooser.randint(0, max_y)
+            cand_box = (rx1, ry1, min(w, rx1 + crop_w), min(h, ry1 + crop_h))
+            cand_iou = _box_iou(cand_box, orig_box)
+            if cand_iou < best_iou:
+                best_iou = cand_iou
+                best_box = cand_box
+                if best_iou == 0.0:
+                    break
 
-    return cropped, True, f"Cropped and zoomed region {box} -> size {cropped.size}."
+        if best_iou > RANDOM_BOX_DEGENERATE_IOU_THRESHOLD:
+            corners = [(0, 0), (max_x, 0), (0, max_y), (max_x, max_y)]
+            chooser.shuffle(corners)
+            for cx, cy in corners:
+                cand_box = (cx, cy, min(w, cx + crop_w), min(h, cy + crop_h))
+                cand_iou = _box_iou(cand_box, orig_box)
+                if cand_iou < best_iou:
+                    best_iou = cand_iou
+                    best_box = cand_box
+
+        active_box = best_box
+        random_box_iou = float(best_iou)
+        degenerate = random_box_iou > RANDOM_BOX_DEGENERATE_IOU_THRESHOLD
+
+    cropped = base_rgb.crop(active_box)
+    target_size = _compute_zoomed_size(cropped.size, min_output_side)
+    if target_size != cropped.size:
+        cropped = cropped.resize(target_size, resample=Image.Resampling.BICUBIC)
+
+    if diagnostics_out is not None:
+        diagnostics_out.update(
+            {
+                "perturbation": perturbation,
+                "perturbation_degenerate": degenerate,
+                "random_box_iou": random_box_iou,
+            }
+        )
+    return cropped, True, canonical_msg
 
 
-def _record_agent_tool_state(agent_data: Any, *, tool_name: str, valid: bool) -> None:
-    """Record structured tool validity counters on ``agent_data.extra_fields`` for downstream RLVR/MR.DAPO."""
+def _record_agent_tool_state(
+    agent_data: Any,
+    *,
+    tool_name: str,
+    valid: bool,
+    perturbation: str = "none",
+    perturbation_degenerate: bool = False,
+    random_box_iou: Optional[float] = None,
+) -> None:
+    """Record structured tool validity and perturbation diagnostics on ``agent_data.extra_fields``."""
     if agent_data is None or not hasattr(agent_data, "extra_fields"):
         return
     extra = agent_data.extra_fields
     extra["vistool_total_calls"] = int(extra.get("vistool_total_calls", 0)) + 1
+    extra["vistool_perturbation"] = perturbation
     if valid:
         extra["vistool_valid_calls"] = int(extra.get("vistool_valid_calls", 0)) + 1
+        extra["vistool_perturbation_degenerate"] = bool(extra.get("vistool_perturbation_degenerate", False)) or bool(
+            perturbation_degenerate
+        )
+        if random_box_iou is not None:
+            prev_iou = extra.get("vistool_random_box_iou")
+            extra["vistool_random_box_iou"] = (
+                float(random_box_iou) if prev_iou is None else max(float(prev_iou), float(random_box_iou))
+            )
     history = extra.setdefault("vistool_history", [])
-    history.append({"tool": tool_name, "valid": valid})
+    history.append(
+        {
+            "tool": tool_name,
+            "valid": valid,
+            "perturbation": perturbation,
+            "perturbation_degenerate": bool(perturbation_degenerate) if valid else False,
+            "random_box_iou": float(random_box_iou) if (valid and random_box_iou is not None) else None,
+        }
+    )
 
 
 def _extract_source_image(state: dict[str, Any], kwargs: dict[str, Any]) -> Optional[Image.Image]:
@@ -455,11 +666,11 @@ class ChartFocusTool(BaseTool):
         agent_data = kwargs.get("agent_data")
         src_image = _extract_source_image(state, kwargs)
         if src_image is None:
-            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False)
+            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False, perturbation=self.perturbation)
             return (
                 ToolResponse(text="Tool error: no input image available for visual focus."),
                 0.0,
-                {"tool_valid": False},
+                {"tool_valid": False, "perturbation": self.perturbation},
             )
 
         axis = str(parameters.get("axis", "")).strip().lower()
@@ -467,17 +678,22 @@ class ChartFocusTool(BaseTool):
         mode = str(parameters.get("mode", "highlight")).strip().lower()
 
         if axis not in ("x", "y"):
-            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False)
-            return ToolResponse(text=f"Tool error: axis must be 'x' or 'y', got {axis!r}."), 0.0, {"tool_valid": False}
+            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False, perturbation=self.perturbation)
+            return (
+                ToolResponse(text=f"Tool error: axis must be 'x' or 'y', got {axis!r}."),
+                0.0,
+                {"tool_valid": False, "perturbation": self.perturbation},
+            )
         if not isinstance(targets, list) or not targets:
-            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False)
+            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False, perturbation=self.perturbation)
             return (
                 ToolResponse(text="Tool error: targets must be a non-empty list of axis labels."),
                 0.0,
-                {"tool_valid": False},
+                {"tool_valid": False, "perturbation": self.perturbation},
             )
 
         bbox_map = state.get("x_values_bbox" if axis == "x" else "y_values_bbox") or {}
+        diag: dict[str, Any] = {}
         edited, valid, message = apply_chart_focus(
             src_image,
             targets=[str(t) for t in targets],
@@ -485,8 +701,16 @@ class ChartFocusTool(BaseTool):
             mode=mode,
             orig_size=state.get("orig_size"),
             perturbation=self.perturbation,
+            diagnostics_out=diag,
         )
-        _record_agent_tool_state(agent_data, tool_name=self.name, valid=valid)
+        _record_agent_tool_state(
+            agent_data,
+            tool_name=self.name,
+            valid=valid,
+            perturbation=self.perturbation,
+            perturbation_degenerate=bool(diag.get("perturbation_degenerate", False)),
+            random_box_iou=diag.get("random_box_iou"),
+        )
 
         if not valid or edited is None:
             return (
@@ -501,7 +725,13 @@ class ChartFocusTool(BaseTool):
         return (
             ToolResponse(image=[edited], text=message),
             self.valid_tool_reward,
-            {"tool_valid": True, "mode": mode, "perturbation": self.perturbation},
+            {
+                "tool_valid": True,
+                "mode": mode,
+                "perturbation": self.perturbation,
+                "perturbation_degenerate": bool(diag.get("perturbation_degenerate", False)),
+                "random_box_iou": diag.get("random_box_iou"),
+            },
         )
 
     async def release(self, instance_id: str, **kwargs) -> None:
@@ -571,22 +801,31 @@ class ImageCropZoomTool(BaseTool):
         agent_data = kwargs.get("agent_data")
         src_image = _extract_source_image(state, kwargs)
         if src_image is None:
-            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False)
+            _record_agent_tool_state(agent_data, tool_name=self.name, valid=False, perturbation=self.perturbation)
             return (
                 ToolResponse(text="Tool error: no input image available for crop_and_zoom."),
                 0.0,
-                {"tool_valid": False},
+                {"tool_valid": False, "perturbation": self.perturbation},
             )
 
         bbox_2d = parameters.get("bbox_2d")
+        diag: dict[str, Any] = {}
         cropped, valid, message = apply_crop_and_zoom(
             src_image,
             bbox_2d,
             coord_space=self.coord_space,
             min_output_side=self.min_output_side,
             perturbation=self.perturbation,
+            diagnostics_out=diag,
         )
-        _record_agent_tool_state(agent_data, tool_name=self.name, valid=valid)
+        _record_agent_tool_state(
+            agent_data,
+            tool_name=self.name,
+            valid=valid,
+            perturbation=self.perturbation,
+            perturbation_degenerate=bool(diag.get("perturbation_degenerate", False)),
+            random_box_iou=diag.get("random_box_iou"),
+        )
 
         if not valid or cropped is None:
             return (
@@ -603,7 +842,12 @@ class ImageCropZoomTool(BaseTool):
         return (
             ToolResponse(image=[cropped], text=text_msg),
             self.valid_tool_reward,
-            {"tool_valid": True, "perturbation": self.perturbation},
+            {
+                "tool_valid": True,
+                "perturbation": self.perturbation,
+                "perturbation_degenerate": bool(diag.get("perturbation_degenerate", False)),
+                "random_box_iou": diag.get("random_box_iou"),
+            },
         )
 
     async def release(self, instance_id: str, **kwargs) -> None:

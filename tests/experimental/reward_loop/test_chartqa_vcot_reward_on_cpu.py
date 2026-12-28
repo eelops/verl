@@ -165,6 +165,52 @@ class TestChartQAVCoTRewardOnCPU(unittest.IsolatedAsyncioTestCase):
         # Ensure caller's original extra_info dict was not mutated in place.
         self.assertNotIn("vistool_valid_calls", data.non_tensor_batch["extra_info"][0])
 
+    def test_sample_id_and_counterfactual_diagnostics_forwarding_and_metric_aggregation(self):
+        """sample_id/tool_names must survive into reward_extra_info while process_validation_metrics skips strings."""
+        from verl.trainer.ppo.metric_utils import process_validation_metrics
+
+        res_tool = compute_score(
+            "FINAL ANSWER: 16. TERMINATE",
+            "16",
+            extra_info={
+                "split": "test",
+                "index": 7,
+                "id": "two_col_103562",
+                "vistool_valid_calls": 1,
+                "vistool_total_calls": 1,
+                "vistool_perturbation_degenerate": True,
+                "vistool_random_box_iou": 0.72,
+                "vistool_history": [{"tool": "crop_and_zoom", "valid": True}],
+                "num_turns": 3,
+            },
+        )
+        self.assertEqual(res_tool["sample_id"], "test:7:two_col_103562")
+        self.assertEqual(res_tool["perturbation_degenerate"], 1.0)
+        self.assertAlmostEqual(res_tool["random_box_iou"], 0.72)
+        self.assertEqual(res_tool["tool_names"], "crop_and_zoom")
+        self.assertEqual(res_tool["called_tool_names"], "crop_and_zoom")
+
+        res_direct = compute_score(
+            "FINAL ANSWER: 10. TERMINATE",
+            "10",
+            extra_info={"split": "test", "index": 8, "id": "two_col_103563", "num_turns": 2},
+        )
+        self.assertEqual(res_direct["sample_id"], "test:8:two_col_103563")
+        self.assertEqual(res_direct["perturbation_degenerate"], 0.0)
+        self.assertIsNone(res_direct["random_box_iou"])
+        self.assertEqual(res_direct["tool_names"], "")
+
+        infos = {k: [res_tool[k], res_direct[k]] for k in res_tool}
+        agg = process_validation_metrics(["chartqa_vcot", "chartqa_vcot"], ["uid-a", "uid-b"], infos)
+        src_metrics = agg["chartqa_vcot"]
+        # String identifiers must be skipped by numeric metric aggregation.
+        self.assertNotIn("sample_id", src_metrics)
+        self.assertNotIn("tool_names", src_metrics)
+        self.assertNotIn("called_tool_names", src_metrics)
+        # Numeric counterfactual diagnostics aggregate cleanly (None skipped on direct answers).
+        self.assertAlmostEqual(src_metrics["perturbation_degenerate"]["mean@1"], 0.5)
+        self.assertAlmostEqual(src_metrics["random_box_iou"]["mean@1"], 0.72)
+
 
 if __name__ == "__main__":
     unittest.main()

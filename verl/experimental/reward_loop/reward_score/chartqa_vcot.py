@@ -193,6 +193,35 @@ def _split_ground_truth(ground_truth: Any) -> list[str]:
     return [part.strip() for part in gt_str.split("|||") if part.strip()]
 
 
+def _build_sample_id(info: dict[str, Any]) -> str:
+    """Build a stable per-sample identifier for paired evaluation dumps."""
+    split = info.get("split")
+    index = info.get("index")
+    rec_id = info.get("id")
+    if split is None and index is None and rec_id is None:
+        return ""
+    return f"{'' if split is None else split}:{'' if index is None else index}:{'' if rec_id is None else rec_id}"
+
+
+def _extract_tool_names(info: dict[str, Any]) -> tuple[str, str]:
+    """Return comma-separated ``(valid_tool_names, called_tool_names)`` from ``vistool_history``."""
+    history = info.get("vistool_history")
+    if not isinstance(history, list):
+        return "", ""
+    valid_names: list[str] = []
+    called_names: list[str] = []
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("tool", "")).strip()
+        if not name:
+            continue
+        called_names.append(name)
+        if entry.get("valid"):
+            valid_names.append(name)
+    return ",".join(valid_names), ",".join(called_names)
+
+
 def compute_score(
     solution_str: str,
     ground_truth: Any,
@@ -200,7 +229,7 @@ def compute_score(
     *,
     rel_tol: float = 0.05,
     format_weight: float = 0.0,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Compute anti-hacking verifiable reward and tool diagnostics for ChartQA trajectories.
 
     Args:
@@ -208,7 +237,10 @@ def compute_score(
         ground_truth: Ground-truth answer string (multi-answer separated by ``|||``)
             or list of answer strings.
         extra_info: Optional metadata dictionary (including ``vistool_valid_calls``,
-            ``vistool_total_calls``, and ``num_turns`` forwarded from ``AgentLoop``).
+            ``vistool_total_calls``, ``vistool_perturbation_degenerate``,
+            ``vistool_random_box_iou``, ``vistool_history``, ``num_turns``, and
+            dataset identifiers ``split``/``index``/``id`` forwarded from
+            ``AgentLoop``).
         rel_tol: Numeric relative error tolerance (default ``0.05`` = 5%).
         format_weight: Optional blend weight for ``format_reward`` in ``score``.
             Defaults to ``0.0`` (pure binary accuracy) to keep RLVR clean and
@@ -216,7 +248,9 @@ def compute_score(
 
     Returns:
         Dictionary with keys ``score``, ``acc``, ``format_reward``, ``tool_valid``,
-        ``tool_valid_calls``, ``tool_total_calls``, and ``num_turns``.
+        ``tool_valid_calls``, ``tool_total_calls``, ``num_turns``,
+        ``perturbation_degenerate``, ``random_box_iou``, ``sample_id``,
+        ``tool_names``, and ``called_tool_names``.
     """
     extracted, format_ok = extract_final_answer(solution_str)
     gt_items = _split_ground_truth(ground_truth)
@@ -234,6 +268,10 @@ def compute_score(
     valid_calls = int(info.get("vistool_valid_calls", 0) or 0)
     total_calls = int(info.get("vistool_total_calls", 0) or 0)
     num_turns = int(info.get("num_turns", 1) or 1)
+    perturbation_degenerate = 1.0 if bool(info.get("vistool_perturbation_degenerate", False)) else 0.0
+    raw_iou = info.get("vistool_random_box_iou")
+    random_box_iou = float(raw_iou) if raw_iou is not None else None
+    valid_tool_names, called_tool_names = _extract_tool_names(info)
 
     return {
         "score": float(overall),
@@ -243,4 +281,9 @@ def compute_score(
         "tool_valid_calls": float(valid_calls),
         "tool_total_calls": float(total_calls),
         "num_turns": float(num_turns),
+        "perturbation_degenerate": perturbation_degenerate,
+        "random_box_iou": random_box_iou,
+        "sample_id": _build_sample_id(info),
+        "tool_names": valid_tool_names,
+        "called_tool_names": called_tool_names,
     }
