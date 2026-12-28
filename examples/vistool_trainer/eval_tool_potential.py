@@ -226,12 +226,13 @@ def main() -> None:
         "You are an expert visual chart analyst. Answer accurately based on the chart image. "
         "Always end your response with `FINAL ANSWER: <answer>. TERMINATE`."
     )
+    fmt_suffix = "\nEnd your response with `FINAL ANSWER: <answer>. TERMINATE`."
 
-    # Baseline A: Direct answering on turn-1 image
+    # Baseline A: Direct answering on turn-1 image (explicit user-turn format reminder so format_ok matches B/C)
     msgs_a = [
         [
             {"role": "system", "content": direct_sys},
-            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": f"Question: {q}"}]},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": f"Question: {q}{fmt_suffix}"}]},
         ]
         for q in questions
     ]
@@ -239,6 +240,7 @@ def main() -> None:
     scores_a = [compute_score(o, gt) for o, gt in zip(outs_a, gts, strict=True)]
     acc_a = [int(s["acc"] >= 0.5) for s in scores_a]
     fmt_a = float(np.mean([s["format_reward"] for s in scores_a]))
+    fmt_ok_a_idx = [i for i, s in enumerate(scores_a) if s["format_reward"] >= 0.5]
 
     report: dict[str, Any] = {
         "mode": args.mode,
@@ -247,6 +249,7 @@ def main() -> None:
         "baseline_direct": {
             "acc": float(np.mean(acc_a)),
             "format_ok": fmt_a,
+            "acc_given_format_ok": float(np.mean([acc_a[i] for i in fmt_ok_a_idx])) if fmt_ok_a_idx else None,
             "avg_visual_tokens": float(np.mean([estimate_qwen_vl_tokens(im.size) for im in turn1_imgs])),
         },
     }
@@ -261,7 +264,20 @@ def main() -> None:
         msgs_t1 = [
             [
                 {"role": "system", "content": calc_sys},
-                {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": f"Question: {q}"}]},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image"},
+                        {
+                            "type": "text",
+                            "text": (
+                                f"Question: {q}\n"
+                                "If calculation is needed, output `<calc>EXPRESSION</calc>`. "
+                                "Otherwise end your response with `FINAL ANSWER: <answer>. TERMINATE`."
+                            ),
+                        },
+                    ],
+                },
             ]
             for q in questions
         ]
@@ -304,12 +320,21 @@ def main() -> None:
 
         scores_b = [compute_score(o, gt) for o, gt in zip(final_outs_b, gts, strict=True)]
         acc_b = [int(s["acc"] >= 0.5) for s in scores_b]
+        both_fmt_idx = [
+            i for i, (sa, sb) in enumerate(zip(scores_a, scores_b, strict=True))
+            if sa["format_reward"] >= 0.5 and sb["format_reward"] >= 0.5
+        ]
         report["calc_assisted"] = {
             "acc": float(np.mean(acc_b)),
             "format_ok": float(np.mean([s["format_reward"] for s in scores_b])),
             "calc_triggered_rate": float(len(follow_indices) / max(1, len(rows))),
             "calc_valid_rate": float(valid_calc_count / max(1, len(rows))),
             "paired_vs_direct": paired_delta_stats(acc_a, acc_b),
+            "paired_both_format_ok": (
+                paired_delta_stats([acc_a[i] for i in both_fmt_idx], [acc_b[i] for i in both_fmt_idx])
+                if both_fmt_idx
+                else None
+            ),
         }
 
         # Bonus subset: only samples where calculator was actually invoked validly
@@ -358,6 +383,7 @@ def main() -> None:
                                 "text": (
                                     f"Question: {q}\n"
                                     "The second image is a high-resolution zoomed crop of the relevant chart region."
+                                    f"{fmt_suffix}"
                                 ),
                             },
                         ],

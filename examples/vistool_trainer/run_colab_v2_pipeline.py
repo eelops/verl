@@ -105,9 +105,10 @@ def stage_setup() -> None:
             "pytest-asyncio",
             "pylatexenc",
             "mathruler",
+            "orjson",
         ]
     )
-    _run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", str(REPO_DIR)])
+    _run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--ignore-requires-python", "-e", str(REPO_DIR)])
 
 
 def stage_test() -> None:
