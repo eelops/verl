@@ -82,11 +82,15 @@ class TestVisToolV2OnCPU(unittest.IsolatedAsyncioTestCase):
 
         _, _, meta_bad = await tool.execute(inst_id, {"expression": "1 / 0"}, agent_data=agent_data)
         self.assertFalse(meta_bad["tool_valid"])
+
+        # Double-encoded JSON string arguments from VLM should record invalid cleanly instead of raising AttributeError.
+        _, _, meta_str = await tool.execute(inst_id, '{"expression": "10"}', agent_data=agent_data)  # type: ignore[arg-type]
+        self.assertFalse(meta_str["tool_valid"])
         await tool.release(inst_id)
 
-        self.assertEqual(agent_data.extra_fields["vistool_total_calls"], 2)
+        self.assertEqual(agent_data.extra_fields["vistool_total_calls"], 3)
         self.assertEqual(agent_data.extra_fields["vistool_valid_calls"], 1)
-        self.assertEqual(len(agent_data.extra_fields["vistool_history"]), 2)
+        self.assertEqual(len(agent_data.extra_fields["vistool_history"]), 3)
 
     async def test_zoom_in_maps_thumbnail_coords_to_high_res_raw_image(self):
         # Create a 1200x900 high-res image with a distinct red marker in the top-left quadrant [120, 90, 480, 360].

@@ -288,6 +288,20 @@ class CalculatorTool(BaseTool):
 
     async def execute(self, instance_id: str, parameters: dict[str, Any], **kwargs) -> tuple[ToolResponse, float, dict]:
         agent_data = kwargs.get("agent_data")
+        if not isinstance(parameters, dict):
+            _record_agent_tool_state(
+                agent_data,
+                tool_name=self.name,
+                valid=False,
+                perturbation="none",
+            )
+            return (
+                ToolResponse(
+                    text=f"Calculator error: arguments must be a JSON object with key 'expression', got {type(parameters).__name__}."
+                ),
+                0.0,
+                {"tool_valid": False, "tool_name": self.name},
+            )
         expression = parameters.get("expression")
         value, valid, message = evaluate_math_expression(expression, max_expr_len=self.max_expr_len)
 
