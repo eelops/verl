@@ -49,6 +49,7 @@ SYN_DATA_DIR = Path("/content/data/synthetic_charts_v2")
 MIX_DATA_DIR = Path("/content/data/mix_v2_zoom_calc")
 OUT_ROOT = Path("/content/vistool_v2_outputs")
 DRIVE_ROOT = Path("/content/drive/MyDrive/vistool_rl_v2")
+DRIVE_TOKEN_PATH = Path("/content/.gdrive_token.json")
 
 
 def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -61,9 +62,29 @@ def _hydra_quote(value: str) -> str:
 
 
 def _backup_to_drive(src: Path, rel_name: str) -> None:
-    """Copy a checkpoint or artifact folder to Google Drive when mounted."""
+    """Sync a checkpoint or artifact to Google Drive (via mounted Drive or Drive API v3 token)."""
+    if DRIVE_TOKEN_PATH.is_file():
+        drive_dest = f"vistool_rl_v2/{rel_name.lstrip('/')}"
+        try:
+            _run(
+                [
+                    sys.executable,
+                    str(REPO_DIR / "examples/vistool_trainer/upload_to_gdrive.py"),
+                    "--token-path",
+                    str(DRIVE_TOKEN_PATH),
+                    "--upload",
+                    str(src),
+                    "--drive-path",
+                    drive_dest,
+                ],
+                cwd=REPO_DIR,
+            )
+            return
+        except Exception as exc:
+            print(f"[Drive API] Warning: upload failed for {src}: {exc}", flush=True)
+
     if not Path("/content/drive/MyDrive").is_dir():
-        print(f"[Drive] /content/drive/MyDrive not mounted; keeping {src} locally on SSD.", flush=True)
+        print(f"[Drive] Neither {DRIVE_TOKEN_PATH} nor /content/drive/MyDrive present; keeping {src} on SSD.", flush=True)
         return
     dst = DRIVE_ROOT / rel_name
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +151,8 @@ def stage_setup() -> None:
             "pylatexenc",
             "mathruler",
             "orjson",
+            "google-api-python-client",
+            "google-auth-oauthlib",
         ]
     )
     _run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--ignore-requires-python", "-e", str(REPO_DIR)])
