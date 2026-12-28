@@ -227,6 +227,38 @@ class TestVisToolV2OnCPU(unittest.IsolatedAsyncioTestCase):
                     res = compute_score(f"FINAL ANSWER: {val}. TERMINATE", row["reward_model"]["ground_truth"])
                     self.assertEqual(res["acc"], 1.0, f"Oracle expr mismatch: {val} vs {row['reward_model']['ground_truth']}")
 
+    def test_sft_assistant_only_loss_masking_and_hermes_parser(self):
+        from examples.vistool_trainer.eval_v2_benchmark import parse_hermes_tool_call
+        from examples.vistool_trainer.train_sft_v2 import mask_assistant_only_labels
+
+        # Simulate: <|im_start|> user ... <|im_end|> <|im_start|> assistant \n A1 A2 <|im_end|> <|im_start|> user tool <|im_end|> <|im_start|> assistant \n B1 <|im_end|>
+        IM_START, IM_END, USER, ASST, NL = 151644, 151645, 872, 77091, 198
+        seq = [
+            IM_START, USER, NL, 10, 11, IM_END,
+            IM_START, ASST, NL, 20, 21, IM_END,
+            IM_START, USER, NL, 30, 31, IM_END,
+            IM_START, ASST, NL, 40, IM_END,
+        ]
+        labels = mask_assistant_only_labels(
+            seq, im_start_id=IM_START, im_end_id=IM_END, assistant_prefix_ids=[ASST, NL]
+        )
+        expected = [
+            -100, -100, -100, -100, -100, -100,
+            -100, -100, -100, 20, 21, IM_END,
+            -100, -100, -100, -100, -100, -100,
+            -100, -100, -100, 40, IM_END,
+        ]
+        self.assertEqual(labels, expected)
+
+        parsed = parse_hermes_tool_call(
+            'Let me compute.\n<tool_call>\n{"name": "calculator", "arguments": {"expression": "10 + 5"}}\n</tool_call>'
+        )
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0], "calculator")
+        self.assertEqual(parsed[1], {"expression": "10 + 5"})
+        self.assertIsNone(parsed[2])
+        self.assertIsNone(parse_hermes_tool_call("FINAL ANSWER: 15. TERMINATE"))
+
 
 if __name__ == "__main__":
     unittest.main()

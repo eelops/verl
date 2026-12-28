@@ -25,12 +25,13 @@ arithmetic expressions, and exact target pixel bounding boxes for:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import io
 import json
 import os
 import random
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import matplotlib
 
@@ -380,6 +381,70 @@ def build_sft_trace(meta: dict[str, Any], *, thumb_size: tuple[int, int], tool_m
     }
 
 
+def _generate_one_chart_item(args_tuple: tuple[Any, ...]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    idx, split_name, img_dir_str, seed_val, tool_mode, thumb_scale, export_sft = args_tuple
+    rng = random.Random(seed_val)
+    renderers = [_render_grouped_bar, _render_multi_subplot, _render_dense_line]
+    system_prompt = SYSTEM_PROMPT_ZOOM_CALC if tool_mode == "zoom_calc" else SYSTEM_PROMPT_CALC
+
+    chart_id = f"syn_{split_name}_{idx:05d}"
+    img_path = (Path(img_dir_str) / f"{chart_id}.png").resolve()
+    renderer = renderers[idx % len(renderers)]
+    meta = renderer(rng, img_path)
+    meta["id"] = chart_id
+    meta["chart_id"] = chart_id
+    meta["raw_image_path"] = str(img_path)
+
+    raw_bytes = img_path.read_bytes()
+    orig_size = (int(meta["orig_size"][0]), int(meta["orig_size"][1]))
+    thumb_bytes, thumb_size = downsample_image_bytes(raw_bytes, orig_size, thumb_scale=thumb_scale)
+
+    extra_info: dict[str, Any] = {
+        "split": split_name,
+        "index": idx,
+        "id": chart_id,
+        "chart_id": chart_id,
+        "source": f"synthetic_{meta['chart_type']}",
+        "question": meta["question"],
+        "answer": meta["answer"],
+        "oracle_expression": meta["oracle_expression"],
+        "target_bbox": meta["target_bbox"],
+        "traj_type": meta["traj_type"],
+        "orig_image_path": str(img_path),
+        "orig_size": list(orig_size),
+        "thumb_size": list(thumb_size),
+    }
+
+    if tool_mode == "zoom_calc":
+        extra_info["need_tools_kwargs"] = True
+        extra_info["tools_kwargs"] = {
+            "zoom_in": {
+                "create_kwargs": {
+                    "raw_image_path": str(img_path),
+                    "orig_size": list(orig_size),
+                    "thumb_size": list(thumb_size),
+                }
+            }
+        }
+    else:
+        extra_info["need_tools_kwargs"] = False
+
+    rl_row = {
+        "data_source": "chartqa_v2",
+        "agent_name": "tool_agent",
+        "prompt": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"<image>\nQuestion: {meta['question']}"},
+        ],
+        "images": [{"bytes": thumb_bytes}],
+        "ability": "chart_visual_reasoning",
+        "reward_model": {"style": "rule", "ground_truth": meta["answer"]},
+        "extra_info": extra_info,
+    }
+    sft_row = build_sft_trace(meta, thumb_size=thumb_size, tool_mode=tool_mode) if export_sft else None
+    return rl_row, sft_row
+
+
 def generate_split(
     split_name: str,
     count: int,
@@ -389,76 +454,30 @@ def generate_split(
     tool_mode: str,
     thumb_scale: float,
     export_sft: bool,
+    num_workers: int = 1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    rng = random.Random(seed)
     img_dir = out_dir / "images" / split_name
     img_dir.mkdir(parents=True, exist_ok=True)
-    renderers = [_render_grouped_bar, _render_multi_subplot, _render_dense_line]
+
+    tasks = [
+        (idx, split_name, str(img_dir), seed + idx * 31 + 7, tool_mode, thumb_scale, export_sft)
+        for idx in range(count)
+    ]
 
     rl_rows: list[dict[str, Any]] = []
     sft_rows: list[dict[str, Any]] = []
-    system_prompt = SYSTEM_PROMPT_ZOOM_CALC if tool_mode == "zoom_calc" else SYSTEM_PROMPT_CALC
-
-    for idx in range(count):
-        chart_id = f"syn_{split_name}_{idx:05d}"
-        img_path = (img_dir / f"{chart_id}.png").resolve()
-        renderer = renderers[idx % len(renderers)]
-        meta = renderer(rng, img_path)
-        meta["id"] = chart_id
-        meta["chart_id"] = chart_id
-        meta["raw_image_path"] = str(img_path)
-
-        raw_bytes = img_path.read_bytes()
-        orig_size = (int(meta["orig_size"][0]), int(meta["orig_size"][1]))
-        thumb_bytes, thumb_size = downsample_image_bytes(raw_bytes, orig_size, thumb_scale=thumb_scale)
-
-        extra_info: dict[str, Any] = {
-            "split": split_name,
-            "index": idx,
-            "id": chart_id,
-            "chart_id": chart_id,
-            "source": f"synthetic_{meta['chart_type']}",
-            "question": meta["question"],
-            "answer": meta["answer"],
-            "oracle_expression": meta["oracle_expression"],
-            "target_bbox": meta["target_bbox"],
-            "traj_type": meta["traj_type"],
-            "orig_image_path": str(img_path),
-            "orig_size": list(orig_size),
-            "thumb_size": list(thumb_size),
-        }
-
-        if tool_mode == "zoom_calc":
-            extra_info["need_tools_kwargs"] = True
-            extra_info["tools_kwargs"] = {
-                "zoom_in": {
-                    "create_kwargs": {
-                        "raw_image_path": str(img_path),
-                        "orig_size": list(orig_size),
-                        "thumb_size": list(thumb_size),
-                    }
-                }
-            }
-        else:
-            extra_info["need_tools_kwargs"] = False
-
-        rl_rows.append(
-            {
-                "data_source": "chartqa_v2",
-                "agent_name": "tool_agent",
-                "prompt": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"<image>\nQuestion: {meta['question']}"},
-                ],
-                "images": [{"bytes": thumb_bytes}],
-                "ability": "chart_visual_reasoning",
-                "reward_model": {"style": "rule", "ground_truth": meta["answer"]},
-                "extra_info": extra_info,
-            }
-        )
-
-        if export_sft:
-            sft_rows.append(build_sft_trace(meta, thumb_size=thumb_size, tool_mode=tool_mode))
+    if num_workers > 1 and count >= 8:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=num_workers) as pool:
+            for rl_row, sft_row in pool.map(_generate_one_chart_item, tasks, chunksize=8):
+                rl_rows.append(rl_row)
+                if sft_row is not None:
+                    sft_rows.append(sft_row)
+    else:
+        for task in tasks:
+            rl_row, sft_row = _generate_one_chart_item(task)
+            rl_rows.append(rl_row)
+            if sft_row is not None:
+                sft_rows.append(sft_row)
 
     return rl_rows, sft_rows
 
@@ -474,6 +493,7 @@ def main() -> None:
     parser.add_argument("--tool-mode", choices=["calc", "zoom_calc"], default="zoom_calc")
     parser.add_argument("--thumb-scale", type=float, default=0.35)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--num-workers", type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument("--export-sft-trajectories", action="store_true")
     args = parser.parse_args()
 
@@ -489,10 +509,11 @@ def main() -> None:
             split_name,
             n_rows,
             out_dir=out_dir,
-            seed=args.seed + split_offset * 10000,
+            seed=args.seed + split_offset * 100000,
             tool_mode=args.tool_mode,
             thumb_scale=args.thumb_scale,
             export_sft=args.export_sft_trajectories and split_name == "train",
+            num_workers=args.num_workers,
         )
         out_parquet = out_dir / f"{split_name}.parquet"
         datasets.Dataset.from_list(rl_rows).to_parquet(str(out_parquet))

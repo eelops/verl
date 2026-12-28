@@ -18,16 +18,22 @@ Stages (selectable via ``--stages``):
   - ``setup``       : Install Colab-compatible verl + vLLM dependencies
   - ``test``        : Run full v1 + v2 CPU unit tests as a zero-cost gate
   - ``download``    : Download Qwen2.5-VL-3B-Instruct and ChartQA raw archive
-  - ``data``        : Build chart-isolated v2 ChartQA + synthetic Matplotlib datasets
+  - ``data``        : Build chart-isolated ChartQA v2 + synthetic charts + mixed RL dataset
   - ``stage0_calc`` : Stage 0 paired calculator potential verification (N >= 500)
   - ``stage0_zoom`` : Stage 0 paired high-res zoom potential verification (N >= 500)
+  - ``sft_smoke``   : 3-step Cold-start SFT smoke (verifies multi-turn tool-image masking)
+  - ``sft``         : Stage 1 Cold-start SFT -> merged HF checkpoint ``g1_sft_v2``
   - ``smoke_rl``    : 2-step Phase 1 (Calculator) multi-turn DAPO RL smoke test
+  - ``rl_dapo``     : Stage 2A (G2: SFT + Multi-turn Dual-Tool DAPO) + HF merge
+  - ``rl_mrdapo``   : Stage 2B (G3: SFT + Multi-turn Dual-Tool MR.DAPO) + HF merge
+  - ``eval_all``    : Unified Tables 1/2/3 evaluation across G0/G1/G2/G3 + direct baselines
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -40,7 +46,9 @@ RAW_DATA_DIR = Path("/content/data/chartqa")
 CALC_DATA_DIR = Path("/content/data/chartqa_v2_calc")
 ZOOM_DATA_DIR = Path("/content/data/chartqa_v2_zoom_calc")
 SYN_DATA_DIR = Path("/content/data/synthetic_charts_v2")
+MIX_DATA_DIR = Path("/content/data/mix_v2_zoom_calc")
 OUT_ROOT = Path("/content/vistool_v2_outputs")
+DRIVE_ROOT = Path("/content/drive/MyDrive/vistool_rl_v2")
 
 
 def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -50,6 +58,22 @@ def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None 
 
 def _hydra_quote(value: str) -> str:
     return "'" + value.replace("'", "\\'") + "'"
+
+
+def _backup_to_drive(src: Path, rel_name: str) -> None:
+    """Copy a checkpoint or artifact folder to Google Drive when mounted."""
+    if not Path("/content/drive/MyDrive").is_dir():
+        print(f"[Drive] /content/drive/MyDrive not mounted; keeping {src} locally on SSD.", flush=True)
+        return
+    dst = DRIVE_ROOT / rel_name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+    elif src.is_file():
+        shutil.copy2(src, dst)
+    print(f"[Drive] Synced {src} -> {dst}", flush=True)
 
 
 def detect_gpu_tier() -> tuple[str, bool]:
@@ -169,79 +193,147 @@ def stage_download() -> None:
         )
 
 
+def _build_mixed_rl_dataset(
+    *,
+    chartqa_dir: Path,
+    syn_dir: Path,
+    mix_dir: Path,
+    chartqa_train_cap: int = 1800,
+    val_each: int = 80,
+    seed: int = 42,
+) -> None:
+    """Build a compact mixed ChartQA + Synthetic dual-tool RL dataset + fast val split."""
+    import datasets
+    import pandas as pd
+
+    mix_dir.mkdir(parents=True, exist_ok=True)
+
+    def _align_rows(df: pd.DataFrame) -> list[dict]:
+        rows = []
+        for rec in df.to_dict(orient="records"):
+            ei = dict(rec["extra_info"])
+            # Keep a uniform extra_info schema across ChartQA and Synthetic rows for PyArrow concat.
+            clean_ei = {
+                "split": str(ei.get("split", "")),
+                "index": int(ei.get("index", 0)),
+                "id": str(ei.get("id", "")),
+                "chart_id": str(ei.get("chart_id", "")),
+                "source": str(ei.get("source", "")),
+                "question": str(ei.get("question", "")),
+                "answer": str(ei.get("answer", "")),
+                "orig_image_path": str(ei.get("orig_image_path", "")),
+                "orig_size": [int(v) for v in ei.get("orig_size", [0, 0])],
+                "thumb_size": [int(v) for v in ei.get("thumb_size", [0, 0])],
+                "need_tools_kwargs": True,
+                "tools_kwargs": ei["tools_kwargs"],
+            }
+            rows.append(
+                {
+                    "data_source": "chartqa_v2",
+                    "agent_name": "tool_agent",
+                    "prompt": list(rec["prompt"]),
+                    "images": list(rec["images"]),
+                    "ability": "chart_visual_reasoning",
+                    "reward_model": dict(rec["reward_model"]),
+                    "extra_info": clean_ei,
+                }
+            )
+        return rows
+
+    df_c_tr = pd.read_parquet(chartqa_dir / "train.parquet").sample(
+        n=min(chartqa_train_cap, len(pd.read_parquet(chartqa_dir / "train.parquet"))), random_state=seed
+    )
+    df_s_tr = pd.read_parquet(syn_dir / "train.parquet")
+    mix_train = _align_rows(df_c_tr) + _align_rows(df_s_tr)
+    import random
+
+    random.Random(seed).shuffle(mix_train)
+    datasets.Dataset.from_list(mix_train).to_parquet(str(mix_dir / "train.parquet"))
+
+    df_c_val = pd.read_parquet(chartqa_dir / "dev.parquet").iloc[:val_each]
+    df_s_val = pd.read_parquet(syn_dir / "dev.parquet").iloc[:val_each]
+    mix_val = _align_rows(df_c_val) + _align_rows(df_s_val)
+    datasets.Dataset.from_list(mix_val).to_parquet(str(mix_dir / "val.parquet"))
+    print(f"[Mixed RL Data] train={len(mix_train)} | fast_val={len(mix_val)} -> {mix_dir}", flush=True)
+
+
 def stage_data() -> None:
     vcot_zip = RAW_DATA_DIR / "train_chartqa_vcot.zip"
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_DIR)
 
-    # Phase 1: ChartQA (Calculator only, full resolution, chart-ID isolated dev >= 600)
-    _run(
-        [
-            sys.executable,
-            str(REPO_DIR / "examples/data_preprocess/chartqa_v2_multiturn_w_tool.py"),
-            "--input-path",
-            str(vcot_zip),
-            "--image-root",
-            str(RAW_DATA_DIR),
-            "--local-save-dir",
-            str(CALC_DATA_DIR),
-            "--tool-mode",
-            "calc",
-            "--thumb-scale",
-            "1.0",
-            "--isolate-by-chart-id",
-            "--dev-size",
-            "600",
-        ],
-        cwd=REPO_DIR,
-        env=env,
-    )
+    if not (CALC_DATA_DIR / "train.parquet").is_file():
+        _run(
+            [
+                sys.executable,
+                str(REPO_DIR / "examples/data_preprocess/chartqa_v2_multiturn_w_tool.py"),
+                "--input-path",
+                str(vcot_zip),
+                "--image-root",
+                str(RAW_DATA_DIR),
+                "--local-save-dir",
+                str(CALC_DATA_DIR),
+                "--tool-mode",
+                "calc",
+                "--thumb-scale",
+                "1.0",
+                "--isolate-by-chart-id",
+                "--dev-size",
+                "600",
+            ],
+            cwd=REPO_DIR,
+            env=env,
+        )
 
-    # Phase 2: ChartQA (Zoom + Calculator, explicit 0.35x downsampling)
-    _run(
-        [
-            sys.executable,
-            str(REPO_DIR / "examples/data_preprocess/chartqa_v2_multiturn_w_tool.py"),
-            "--input-path",
-            str(vcot_zip),
-            "--image-root",
-            str(RAW_DATA_DIR),
-            "--local-save-dir",
-            str(ZOOM_DATA_DIR),
-            "--tool-mode",
-            "zoom_calc",
-            "--thumb-scale",
-            "0.35",
-            "--isolate-by-chart-id",
-            "--dev-size",
-            "600",
-        ],
-        cwd=REPO_DIR,
-        env=env,
-    )
+    if not (ZOOM_DATA_DIR / "train.parquet").is_file():
+        _run(
+            [
+                sys.executable,
+                str(REPO_DIR / "examples/data_preprocess/chartqa_v2_multiturn_w_tool.py"),
+                "--input-path",
+                str(vcot_zip),
+                "--image-root",
+                str(RAW_DATA_DIR),
+                "--local-save-dir",
+                str(ZOOM_DATA_DIR),
+                "--tool-mode",
+                "zoom_calc",
+                "--thumb-scale",
+                "0.35",
+                "--isolate-by-chart-id",
+                "--dev-size",
+                "600",
+            ],
+            cwd=REPO_DIR,
+            env=env,
+        )
 
-    # Synthetic Matplotlib high-res charts (for controllable Stage 0 + SFT + RL)
-    _run(
-        [
-            sys.executable,
-            str(REPO_DIR / "examples/data_preprocess/generate_synthetic_charts.py"),
-            "--output-dir",
-            str(SYN_DATA_DIR),
-            "--num-train",
-            "600",
-            "--num-dev",
-            "500",
-            "--num-test",
-            "500",
-            "--tool-mode",
-            "zoom_calc",
-            "--thumb-scale",
-            "0.35",
-            "--export-sft-trajectories",
-        ],
-        cwd=REPO_DIR,
-        env=env,
-    )
+    if not (SYN_DATA_DIR / "sft_trajectories.jsonl").is_file():
+        _run(
+            [
+                sys.executable,
+                str(REPO_DIR / "examples/data_preprocess/generate_synthetic_charts.py"),
+                "--output-dir",
+                str(SYN_DATA_DIR),
+                "--num-train",
+                "1000",
+                "--num-dev",
+                "500",
+                "--num-test",
+                "500",
+                "--tool-mode",
+                "zoom_calc",
+                "--thumb-scale",
+                "0.35",
+                "--num-workers",
+                str(min(8, os.cpu_count() or 1)),
+                "--export-sft-trajectories",
+            ],
+            cwd=REPO_DIR,
+            env=env,
+        )
+
+    _build_mixed_rl_dataset(chartqa_dir=ZOOM_DATA_DIR, syn_dir=SYN_DATA_DIR, mix_dir=MIX_DATA_DIR)
 
 
 def stage_eval_potential(mode: str, data_path: Path, report_name: str, num_samples: int = 500) -> None:
@@ -268,7 +360,88 @@ def stage_eval_potential(mode: str, data_path: Path, report_name: str, num_sampl
     )
 
 
-def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
+def stage_sft(*, smoke: bool = False, epochs: int = 2) -> None:
+    OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_DIR)
+    env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+    out_dir = OUT_ROOT / ("g1_sft_v2_smoke" if smoke else "g1_sft_v2")
+    metrics_json = OUT_ROOT / ("sft_smoke_metrics.json" if smoke else "sft_v2_metrics.json")
+
+    cmd = [
+        sys.executable,
+        str(REPO_DIR / "examples/vistool_trainer/train_sft_v2.py"),
+        "--model-path",
+        str(MODEL_DIR),
+        "--output-dir",
+        str(out_dir),
+        "--synthetic-sft-jsonl",
+        str(SYN_DATA_DIR / "sft_trajectories.jsonl"),
+        "--chartqa-train-parquet",
+        str(ZOOM_DATA_DIR / "train.parquet"),
+        "--tool-config-path",
+        str(REPO_DIR / "examples/vistool_trainer/configs/chart_v2_tools.yaml"),
+        "--chat-template-path",
+        str(REPO_DIR / "examples/vistool_trainer/configs/qwen_vl_tool_chat_template.jinja2"),
+        "--max-synthetic",
+        "1000",
+        "--max-chartqa-direct",
+        "300",
+        "--max-chartqa-zoom",
+        "200",
+        "--thumb-scale",
+        "0.35",
+        "--epochs",
+        "1" if smoke else str(epochs),
+        "--grad-accum",
+        "4" if smoke else "8",
+        "--lr",
+        "2e-4",
+        "--max-steps",
+        "3" if smoke else "0",
+        "--metrics-json",
+        str(metrics_json),
+    ]
+    _run(cmd, cwd=REPO_DIR, env=env)
+    if not smoke:
+        _backup_to_drive(out_dir, "checkpoints/g1_sft_v2")
+        _backup_to_drive(metrics_json, "results/sft_v2_metrics.json")
+
+
+def _merge_fsdp_to_hf(ckpt_root: Path, step: int, target_hf_dir: Path) -> Path:
+    actor_dir = ckpt_root / f"global_step_{step}" / "actor"
+    assert actor_dir.is_dir(), f"Expected FSDP actor checkpoint at {actor_dir}"
+    target_hf_dir.mkdir(parents=True, exist_ok=True)
+    _run(
+        [
+            sys.executable,
+            "-m",
+            "verl.model_merger",
+            "merge",
+            "--backend",
+            "fsdp",
+            "--local_dir",
+            str(actor_dir),
+            "--target_dir",
+            str(target_hf_dir),
+        ],
+        cwd=REPO_DIR,
+    )
+    return target_hf_dir
+
+
+def stage_rl_run(
+    *,
+    algo_mode: str,
+    exp_tag: str,
+    init_model_dir: Path,
+    data_dir: Path,
+    tool_mode: str,
+    steps: int,
+    test_freq: int,
+    save_freq: int,
+    merge_hf_name: str = "",
+) -> None:
     tier, has_flash_attn = detect_gpu_tier()
     presets = {
         "HIGH_VRAM_80G_PLUS": dict(
@@ -315,7 +488,6 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
         ),
     }
     cfg = presets[tier]
-    data_dir = CALC_DATA_DIR if tool_mode == "calc" else ZOOM_DATA_DIR
     tool_cfg = (
         REPO_DIR / "examples/vistool_trainer/configs/chart_v2_calc_tools.yaml"
         if tool_mode == "calc"
@@ -323,6 +495,7 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
     )
     chat_tpl = REPO_DIR / "examples/vistool_trainer/configs/qwen_vl_tool_chat_template.jinja2"
     use_rm_pad = "True" if has_flash_attn else "False"
+    ckpt_dir = OUT_ROOT / f"ckpt_{exp_tag}"
 
     env = os.environ.copy()
     env.update(
@@ -330,8 +503,8 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
             "VERL_USE_UV": "0",
             "WANDB_MODE": "disabled",
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
-            "ALGO_MODE": "g2_vistool_dapo",
-            "MODEL_PATH": str(MODEL_DIR),
+            "ALGO_MODE": algo_mode,
+            "MODEL_PATH": str(init_model_dir),
             "DATA_DIR": str(data_dir),
             "TOOL_CONFIG_PATH": str(tool_cfg),
             "NGPUS_PER_NODE": "1",
@@ -346,10 +519,10 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
             "OVERLONG_BUFFER_LEN": "512",
             "PPO_MAX_TOKEN_LEN_PER_GPU": str(cfg["PPO_MAX_TOKEN_LEN_PER_GPU"]),
             "ROLLOUT_GPU_MEM_UTIL": str(cfg["ROLLOUT_GPU_MEM_UTIL"]),
-            "TOTAL_EPOCHS": "1",
-            "SAVE_FREQ": str(steps),
-            "TEST_FREQ": str(steps),
-            "EXPERIMENT_NAME": f"colab_v2_{tool_mode}_smoke_{steps}steps",
+            "TOTAL_EPOCHS": "2",
+            "SAVE_FREQ": str(save_freq),
+            "TEST_FREQ": str(test_freq),
+            "EXPERIMENT_NAME": f"colab_{exp_tag}",
         }
     )
 
@@ -365,8 +538,9 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
         "data.filter_overlong_prompts_workers=8",
         f"trainer.total_training_steps={steps}",
         "trainer.val_before_train=False",
+        "trainer.resume_mode=auto",
         'trainer.logger=["console"]',
-        f"trainer.default_local_dir={OUT_ROOT / f'ckpt_v2_{tool_mode}_smoke'}",
+        f"trainer.default_local_dir={ckpt_dir}",
         "actor_rollout_ref.model.custom_chat_template=" + _hydra_quote(chat_tpl.read_text(encoding="utf-8")),
         "+actor_rollout_ref.rollout.engine_kwargs.vllm.mm_encoder_attn_backend=TORCH_SDPA",
         "+actor_rollout_ref.rollout.engine_kwargs.vllm.attention_backend=TRITON_ATTN",
@@ -385,17 +559,118 @@ def stage_smoke_rl(tool_mode: str = "calc", steps: int = 2) -> None:
 
     _run(["bash", str(REPO_DIR / "examples/vistool_trainer/run_qwen2_5_vl_3b_fsdp.sh"), *overrides], cwd=REPO_DIR, env=env)
 
+    if merge_hf_name:
+        hf_out = OUT_ROOT / merge_hf_name
+        _merge_fsdp_to_hf(ckpt_dir, steps, hf_out)
+        _backup_to_drive(hf_out, f"checkpoints/{merge_hf_name}")
+
+
+def stage_eval_all(*, max_samples: int = 500) -> None:
+    OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    eval_dir = OUT_ROOT / "benchmark_eval"
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_DIR)
+
+    models = [
+        ("g0_base", MODEL_DIR),
+        ("g1_sft", OUT_ROOT / "g1_sft_v2"),
+        ("g2_sft_dapo", OUT_ROOT / "g2_sft_dapo_v2"),
+        ("g3_sft_mrdapo", OUT_ROOT / "g3_sft_mrdapo_v2"),
+    ]
+    datasets_cfg = [
+        ("chartqa_test", ZOOM_DATA_DIR / "test.parquet"),
+        ("synthetic_test", SYN_DATA_DIR / "test.parquet"),
+    ]
+
+    all_summaries: list[dict] = []
+    for ds_name, ds_path in datasets_cfg:
+        if not ds_path.is_file():
+            continue
+        # Direct efficiency baselines on base model (High-Res Direct & Thumb Direct)
+        for direct_mode in ("high_res_direct", "thumb_direct"):
+            out_json = eval_dir / f"g0_base_{direct_mode}_{ds_name}.json"
+            _run(
+                [
+                    sys.executable,
+                    str(REPO_DIR / "examples/vistool_trainer/eval_v2_benchmark.py"),
+                    "--model-path",
+                    str(MODEL_DIR),
+                    "--data-path",
+                    str(ds_path),
+                    "--mode",
+                    direct_mode,
+                    "--max-samples",
+                    str(max_samples),
+                    "--label",
+                    f"g0_base_{direct_mode}_{ds_name}",
+                    "--output-json",
+                    str(out_json),
+                ],
+                cwd=REPO_DIR,
+                env=env,
+            )
+            all_summaries.append(json.loads(out_json.read_text(encoding="utf-8"))["summary"])
+
+        for tag, mpath in models:
+            if not (mpath / "config.json").is_file():
+                print(f"[Eval] Skipping missing checkpoint {tag}: {mpath}")
+                continue
+            out_json = eval_dir / f"{tag}_agent_{ds_name}.json"
+            _run(
+                [
+                    sys.executable,
+                    str(REPO_DIR / "examples/vistool_trainer/eval_v2_benchmark.py"),
+                    "--model-path",
+                    str(mpath),
+                    "--data-path",
+                    str(ds_path),
+                    "--mode",
+                    "agent",
+                    "--max-samples",
+                    str(max_samples),
+                    "--label",
+                    f"{tag}_{ds_name}",
+                    "--output-json",
+                    str(out_json),
+                ],
+                cwd=REPO_DIR,
+                env=env,
+            )
+            all_summaries.append(json.loads(out_json.read_text(encoding="utf-8"))["summary"])
+
+    summary_path = eval_dir / "all_eval_summaries.json"
+    summary_path.write_text(json.dumps(all_summaries, indent=2, ensure_ascii=False), encoding="utf-8")
+    _backup_to_drive(summary_path, "results/all_eval_summaries.json")
+    print(f"\n[Eval All] Saved consolidated summary ({len(all_summaries)} runs) to {summary_path}", flush=True)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Automated Colab runner for VisTool-RL 2.0.")
     parser.add_argument(
         "--stages",
         nargs="+",
-        default=["setup", "test", "download", "data", "stage0_calc", "smoke_rl"],
-        choices=["setup", "test", "download", "data", "stage0_calc", "stage0_zoom", "smoke_rl"],
+        default=["setup", "test", "download", "data", "sft", "rl_dapo", "rl_mrdapo", "eval_all"],
+        choices=[
+            "setup",
+            "test",
+            "download",
+            "data",
+            "stage0_calc",
+            "stage0_zoom",
+            "sft_smoke",
+            "sft",
+            "smoke_rl",
+            "rl_dapo",
+            "rl_mrdapo",
+            "eval_all",
+        ],
     )
     parser.add_argument("--smoke-steps", type=int, default=2)
+    parser.add_argument("--rl-steps", type=int, default=15)
+    parser.add_argument("--sft-epochs", type=int, default=2)
     parser.add_argument("--stage0-samples", type=int, default=500)
+    parser.add_argument("--eval-samples", type=int, default=500)
     args = parser.parse_args()
 
     for stage in args.stages:
@@ -412,8 +687,47 @@ def main() -> None:
             stage_eval_potential("calc_oracle", CALC_DATA_DIR / "dev.parquet", "stage0_calc_chartqa.json", args.stage0_samples)
         elif stage == "stage0_zoom":
             stage_eval_potential("zoom_oracle", SYN_DATA_DIR / "dev.parquet", "stage0_zoom_synthetic.json", args.stage0_samples)
+        elif stage == "sft_smoke":
+            stage_sft(smoke=True, epochs=1)
+        elif stage == "sft":
+            stage_sft(smoke=False, epochs=args.sft_epochs)
         elif stage == "smoke_rl":
-            stage_smoke_rl(tool_mode="calc", steps=args.smoke_steps)
+            stage_rl_run(
+                algo_mode="g2_vistool_dapo",
+                exp_tag=f"v2_calc_smoke_{args.smoke_steps}steps",
+                init_model_dir=MODEL_DIR,
+                data_dir=CALC_DATA_DIR,
+                tool_mode="calc",
+                steps=args.smoke_steps,
+                test_freq=args.smoke_steps,
+                save_freq=args.smoke_steps,
+            )
+        elif stage == "rl_dapo":
+            stage_rl_run(
+                algo_mode="g2_vistool_dapo",
+                exp_tag="g2_sft_dapo_v2",
+                init_model_dir=OUT_ROOT / "g1_sft_v2",
+                data_dir=MIX_DATA_DIR,
+                tool_mode="zoom_calc",
+                steps=args.rl_steps,
+                test_freq=5,
+                save_freq=args.rl_steps,
+                merge_hf_name="g2_sft_dapo_v2",
+            )
+        elif stage == "rl_mrdapo":
+            stage_rl_run(
+                algo_mode="g4_vistool_mr_dapo",
+                exp_tag="g3_sft_mrdapo_v2",
+                init_model_dir=OUT_ROOT / "g1_sft_v2",
+                data_dir=MIX_DATA_DIR,
+                tool_mode="zoom_calc",
+                steps=args.rl_steps,
+                test_freq=5,
+                save_freq=args.rl_steps,
+                merge_hf_name="g3_sft_mrdapo_v2",
+            )
+        elif stage == "eval_all":
+            stage_eval_all(max_samples=args.eval_samples)
 
 
 if __name__ == "__main__":

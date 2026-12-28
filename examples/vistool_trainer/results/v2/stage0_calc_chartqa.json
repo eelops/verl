@@ -1,0 +1,50 @@
+{
+  "mode": "calc_oracle",
+  "data_path": "/content/data/chartqa_v2_calc/dev.parquet",
+  "n_samples": 500,
+  "baseline_direct": {
+    "acc": 0.158,
+    "format_ok": 0.22,
+    "acc_given_format_ok": 0.7181818181818181,
+    "avg_visual_tokens": 605.158
+  },
+  "calc_assisted": {
+    "acc": 0.532,
+    "format_ok": 0.802,
+    "calc_triggered_rate": 0.916,
+    "calc_valid_rate": 0.844,
+    "paired_vs_direct": {
+      "n": 500,
+      "base_acc": 0.158,
+      "treat_acc": 0.532,
+      "delta_pp": 37.4,
+      "ci_low_pp": 32.2,
+      "ci_high_pp": 42.4,
+      "discordant_treat_only": 215,
+      "discordant_base_only": 28,
+      "mcnemar_p": 6.6204838752342434e-37
+    },
+    "paired_both_format_ok": {
+      "n": 84,
+      "base_acc": 0.7738095238095238,
+      "treat_acc": 0.6785714285714286,
+      "delta_pp": -9.523809523809524,
+      "ci_low_pp": -20.238095238095237,
+      "ci_high_pp": 1.1904761904761905,
+      "discordant_treat_only": 6,
+      "discordant_base_only": 14,
+      "mcnemar_p": 0.11531829833984375
+    },
+    "paired_on_calc_triggered_subset": {
+      "n": 458,
+      "base_acc": 0.1572052401746725,
+      "treat_acc": 0.5698689956331878,
+      "delta_pp": 41.26637554585153,
+      "ci_low_pp": 36.02074235807861,
+      "ci_high_pp": 46.50655021834061,
+      "discordant_treat_only": 210,
+      "discordant_base_only": 21,
+      "mcnemar_p": 2.132187019321513e-40
+    }
+  }
+}
