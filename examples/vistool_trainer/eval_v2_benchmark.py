@@ -186,6 +186,8 @@ def main() -> None:
 
     chat_tpl = Path(args.chat_template_path).read_text(encoding="utf-8")
     processor = AutoProcessor.from_pretrained(args.model_path)
+    # transformers 5.x reads processor.chat_template (ignoring tokenizer.chat_template); set both.
+    processor.chat_template = chat_tpl
     processor.tokenizer.chat_template = chat_tpl
     tool_schemas = [] if args.mode != "agent" else _load_tool_schemas(Path(args.tool_config_path), disabled=disabled)
 
@@ -198,9 +200,12 @@ def main() -> None:
         limit_mm_per_prompt={"image": 3},
     )
     try:
-        llm = LLM(**llm_kwargs, mm_encoder_attn_backend="TORCH_SDPA")
+        llm = LLM(**llm_kwargs, mm_encoder_attn_backend="TORCH_SDPA", attention_backend="TRITON_ATTN")
     except TypeError:
-        llm = LLM(**llm_kwargs)
+        try:
+            llm = LLM(**llm_kwargs, mm_encoder_attn_backend="TORCH_SDPA")
+        except TypeError:
+            llm = LLM(**llm_kwargs)
     sampling = SamplingParams(temperature=0.0, max_tokens=512)
 
     calc_tool = CalculatorTool(config={"type": "native", "max_expr_len": 256, "valid_tool_reward": 0.0})
@@ -307,6 +312,8 @@ def main() -> None:
                 tokenize=False,
                 add_generation_prompt=True,
             )
+            if turn_idx == 0 and i == active_indices[0] and args.mode == "agent" and tool_schemas:
+                assert "<tools>" in prompt_str, "Chat template did not render <tools> block in agent eval!"
             imgs = st["images"]
             vllm_inputs.append({"prompt": prompt_str, "multi_modal_data": {"image": imgs if len(imgs) > 1 else imgs[0]}})
         outs = llm.generate(vllm_inputs, sampling_params=sampling, use_tqdm=True)

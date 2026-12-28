@@ -354,6 +354,8 @@ def main() -> None:
     chat_template = Path(args.chat_template_path).read_text(encoding="utf-8")
 
     processor = AutoProcessor.from_pretrained(args.model_path)
+    # transformers 5.x reads processor.chat_template (ignoring tokenizer.chat_template); set both.
+    processor.chat_template = chat_template
     processor.tokenizer.chat_template = chat_template
 
     tok = processor.tokenizer
@@ -438,6 +440,12 @@ def main() -> None:
                     tokenize=False,
                     add_generation_prompt=False,
                 )
+                if ex.traj_type != "direct" and not verified_tool_image:
+                    assert "<tools>" in rendered and "<tool_call>" in rendered and "<tool_response>" in rendered, (
+                        f"Chat template failed to render tool tags for traj={ex.traj_type}! "
+                        f"has_tools={'<tools>' in rendered}, has_call={'<tool_call>' in rendered}, "
+                        f"has_resp={'<tool_response>' in rendered}"
+                    )
                 batch = processor(text=[rendered], images=imgs, return_tensors="pt")
                 seq_len = int(batch["input_ids"].shape[1])
                 if seq_len > args.max_seq_len:

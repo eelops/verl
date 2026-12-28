@@ -590,6 +590,8 @@ def stage_rl_run(
             ACTOR_LR="1e-6",
             LORA_RANK=0,
             MICRO_BSZ_1=False,
+            AGENT_NUM_WORKERS=8,
+            RAY_OBJ_STORE_BYTES=0,
         ),
         "A100_40G": dict(
             TRAIN_BATCH_SIZE=8,
@@ -610,6 +612,8 @@ def stage_rl_run(
             ACTOR_LR="1e-6",
             LORA_RANK=0,
             MICRO_BSZ_1=True,
+            AGENT_NUM_WORKERS=4,
+            RAY_OBJ_STORE_BYTES=8589934592,
         ),
         "L4_24G": dict(
             TRAIN_BATCH_SIZE=8,
@@ -630,6 +634,8 @@ def stage_rl_run(
             ACTOR_LR="1e-5",
             LORA_RANK=32,
             MICRO_BSZ_1=True,
+            AGENT_NUM_WORKERS=2,
+            RAY_OBJ_STORE_BYTES=4294967296,
         ),
     }
     cfg = presets[tier]
@@ -687,6 +693,7 @@ def stage_rl_run(
         f"actor_rollout_ref.rollout.max_num_seqs={cfg['MAX_NUM_SEQS']}",
         f"actor_rollout_ref.rollout.max_num_batched_tokens={cfg['MAX_NUM_BATCHED_TOKENS']}",
         f"actor_rollout_ref.rollout.enforce_eager={cfg['ENFORCE_EAGER']}",
+        f"actor_rollout_ref.rollout.agent.num_workers={cfg['AGENT_NUM_WORKERS']}",
         "data.filter_overlong_prompts_workers=8",
         f"trainer.total_training_steps={steps}",
         "trainer.val_before_train=False",
@@ -719,6 +726,8 @@ def stage_rl_run(
                 "actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1",
             ]
         )
+    if cfg.get("RAY_OBJ_STORE_BYTES", 0) > 0:
+        overrides.append(f"+ray_kwargs.ray_init.object_store_memory={int(cfg['RAY_OBJ_STORE_BYTES'])}")
     if not has_flash_attn:
         overrides.append("+actor_rollout_ref.model.override_config.attn_implementation=sdpa")
 
@@ -889,7 +898,7 @@ def main() -> None:
                 data_dir=MIX_DATA_DIR,
                 tool_mode="zoom_calc",
                 steps=args.rl_steps,
-                test_freq=5,
+                test_freq=-1,
                 save_freq=args.rl_steps,
                 merge_hf_name="g2_sft_dapo_v2",
             )
@@ -901,7 +910,7 @@ def main() -> None:
                 data_dir=MIX_DATA_DIR,
                 tool_mode="zoom_calc",
                 steps=args.rl_steps,
-                test_freq=5,
+                test_freq=-1,
                 save_freq=args.rl_steps,
                 merge_hf_name="g3_sft_mrdapo_v2",
             )
