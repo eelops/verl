@@ -431,7 +431,7 @@ def stage_sft(*, smoke: bool = False, epochs: int = 2) -> None:
         _backup_to_drive(metrics_json, "results/sft_v2_metrics.json")
 
 
-def _merge_fsdp_to_hf(ckpt_root: Path, step: int, target_hf_dir: Path) -> Path:
+def _merge_fsdp_to_hf(ckpt_root: Path, step: int, target_hf_dir: Path, *, init_model_dir: Path | None = None) -> Path:
     actor_dir = ckpt_root / f"global_step_{step}" / "actor"
     assert actor_dir.is_dir(), f"Expected FSDP actor checkpoint at {actor_dir}"
     target_hf_dir.mkdir(parents=True, exist_ok=True)
@@ -450,6 +450,30 @@ def _merge_fsdp_to_hf(ckpt_root: Path, step: int, target_hf_dir: Path) -> Path:
         ],
         cwd=REPO_DIR,
     )
+    lora_adapter_dir = target_hf_dir / "lora_adapter"
+    if (lora_adapter_dir / "adapter_config.json").is_file():
+        print(f"[Merge] Detected LoRA adapter at {lora_adapter_dir}; merging into standalone HF weights...", flush=True)
+        merge_code = (
+            "import shutil, torch\n"
+            "from pathlib import Path\n"
+            "from peft import PeftModel\n"
+            "from transformers import AutoModelForImageTextToText, AutoProcessor\n"
+            f"base_src = {str(init_model_dir or target_hf_dir)!r}\n"
+            f"target_dir = Path({str(target_hf_dir)!r})\n"
+            f"adapter_dir = Path({str(lora_adapter_dir)!r})\n"
+            "tmp_dir = target_dir.parent / (target_dir.name + '_merged_tmp')\n"
+            "if tmp_dir.exists(): shutil.rmtree(tmp_dir)\n"
+            "model = AutoModelForImageTextToText.from_pretrained(base_src, torch_dtype=torch.bfloat16, device_map='cpu')\n"
+            "model = PeftModel.from_pretrained(model, str(adapter_dir))\n"
+            "merged = model.merge_and_unload()\n"
+            "merged.save_pretrained(str(tmp_dir), safe_serialization=True)\n"
+            "AutoProcessor.from_pretrained(base_src).save_pretrained(str(tmp_dir))\n"
+            "shutil.copytree(adapter_dir, tmp_dir / 'lora_adapter')\n"
+            "shutil.rmtree(target_dir)\n"
+            "tmp_dir.rename(target_dir)\n"
+            "print('[Merge] LoRA merged cleanly into', target_dir)\n"
+        )
+        _run([sys.executable, "-c", merge_code], cwd=REPO_DIR)
     return target_hf_dir
 
 
@@ -479,6 +503,8 @@ def stage_rl_run(
             OPTIM_OFFLOAD="True",
             OFFLOAD_POLICY="False",
             MODEL_DTYPE="fp32",
+            ACTOR_LR="1e-6",
+            LORA_RANK=0,
             MICRO_BSZ_1=False,
         ),
         "A100_40G": dict(
@@ -493,20 +519,24 @@ def stage_rl_run(
             OPTIM_OFFLOAD="True",
             OFFLOAD_POLICY="False",
             MODEL_DTYPE="bfloat16",
+            ACTOR_LR="1e-6",
+            LORA_RANK=0,
             MICRO_BSZ_1=True,
         ),
         "L4_24G": dict(
-            TRAIN_BATCH_SIZE=4,
-            PPO_MINI_BATCH_SIZE=2,
-            ROLLOUT_N=2,
-            MAX_PROMPT_LENGTH=1024,
-            MAX_RESPONSE_LENGTH=1536,
+            TRAIN_BATCH_SIZE=8,
+            PPO_MINI_BATCH_SIZE=4,
+            ROLLOUT_N=4,
+            MAX_PROMPT_LENGTH=1536,
+            MAX_RESPONSE_LENGTH=2560,
             PPO_MAX_TOKEN_LEN_PER_GPU=4096,
-            ROLLOUT_GPU_MEM_UTIL=0.35,
+            ROLLOUT_GPU_MEM_UTIL=0.45,
             PARAM_OFFLOAD="True",
             OPTIM_OFFLOAD="True",
             OFFLOAD_POLICY="False",
             MODEL_DTYPE="bfloat16",
+            ACTOR_LR="1e-5",
+            LORA_RANK=32,
             MICRO_BSZ_1=True,
         ),
     }
@@ -536,6 +566,7 @@ def stage_rl_run(
             "TRAIN_BATCH_SIZE": str(cfg["TRAIN_BATCH_SIZE"]),
             "PPO_MINI_BATCH_SIZE": str(cfg["PPO_MINI_BATCH_SIZE"]),
             "ROLLOUT_N": str(cfg["ROLLOUT_N"]),
+            "ACTOR_LR": str(cfg["ACTOR_LR"]),
             "MAX_PROMPT_LENGTH": str(cfg["MAX_PROMPT_LENGTH"]),
             "MAX_RESPONSE_LENGTH": str(cfg["MAX_RESPONSE_LENGTH"]),
             "MAX_ASSISTANT_TURNS": "3",
@@ -568,6 +599,17 @@ def stage_rl_run(
         "+actor_rollout_ref.rollout.engine_kwargs.vllm.mm_encoder_attn_backend=TORCH_SDPA",
         "+actor_rollout_ref.rollout.engine_kwargs.vllm.attention_backend=TRITON_ATTN",
     ]
+    if cfg.get("LORA_RANK", 0) > 0:
+        lora_r = int(cfg["LORA_RANK"])
+        overrides.extend(
+            [
+                f"actor_rollout_ref.model.lora_rank={lora_r}",
+                f"actor_rollout_ref.model.lora_alpha={lora_r * 2}",
+                "actor_rollout_ref.model.target_modules=all-linear",
+                "actor_rollout_ref.rollout.load_format=safetensors",
+                "actor_rollout_ref.rollout.layered_summon=True",
+            ]
+        )
     if cfg.get("MICRO_BSZ_1", False):
         overrides.extend(
             [
@@ -584,7 +626,7 @@ def stage_rl_run(
 
     if merge_hf_name:
         hf_out = OUT_ROOT / merge_hf_name
-        _merge_fsdp_to_hf(ckpt_dir, steps, hf_out)
+        _merge_fsdp_to_hf(ckpt_dir, steps, hf_out, init_model_dir=init_model_dir)
         _backup_to_drive(hf_out, f"checkpoints/{merge_hf_name}")
 
 
