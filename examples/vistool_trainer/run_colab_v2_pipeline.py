@@ -97,6 +97,51 @@ def _backup_to_drive(src: Path, rel_name: str) -> None:
     print(f"[Drive] Synced {src} -> {dst}", flush=True)
 
 
+def _restore_from_drive_if_missing(dst: Path, rel_name: str, *, marker: str = "config.json") -> bool:
+    """Restore a checkpoint directory or file from Google Drive if missing on local SSD."""
+    if marker:
+        if (dst / marker).is_file():
+            return True
+    elif dst.is_file():
+        return True
+
+    mounted_src = DRIVE_ROOT / rel_name
+    if marker and (mounted_src / marker).is_file():
+        print(f"[Drive] Restoring {mounted_src} -> {dst} ...", flush=True)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(mounted_src, dst)
+        return True
+    if not marker and mounted_src.is_file():
+        print(f"[Drive] Restoring {mounted_src} -> {dst} ...", flush=True)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(mounted_src, dst)
+        return True
+
+    if DRIVE_TOKEN_PATH.is_file():
+        drive_src = f"vistool_rl_v2/{rel_name.lstrip('/')}"
+        try:
+            _run(
+                [
+                    sys.executable,
+                    str(REPO_DIR / "examples/vistool_trainer/upload_to_gdrive.py"),
+                    "--token-path",
+                    str(DRIVE_TOKEN_PATH),
+                    "--download",
+                    drive_src,
+                    "--local-dest",
+                    str(dst),
+                ],
+                cwd=REPO_DIR,
+            )
+            return (dst / marker).is_file() if marker else dst.is_file()
+        except Exception as exc:
+            print(f"[Drive API] Restore skipped for {drive_src}: {exc}", flush=True)
+
+    return False
+
+
 def detect_gpu_tier() -> tuple[str, bool]:
     import torch
 
@@ -490,6 +535,11 @@ def stage_rl_run(
     merge_hf_name: str = "",
 ) -> None:
     tier, has_flash_attn = detect_gpu_tier()
+    if init_model_dir.parent == OUT_ROOT:
+        _restore_from_drive_if_missing(init_model_dir, f"checkpoints/{init_model_dir.name}", marker="config.json")
+    assert (init_model_dir / "config.json").is_file(), (
+        f"Init checkpoint missing at {init_model_dir}; run --stages sft first or mount Google Drive with checkpoints/{init_model_dir.name}."
+    )
     presets = {
         "HIGH_VRAM_80G_PLUS": dict(
             TRAIN_BATCH_SIZE=16,
@@ -497,6 +547,10 @@ def stage_rl_run(
             ROLLOUT_N=5,
             MAX_PROMPT_LENGTH=2048,
             MAX_RESPONSE_LENGTH=3072,
+            MAX_MODEL_LEN=8192,
+            MAX_NUM_SEQS=128,
+            MAX_NUM_BATCHED_TOKENS=8192,
+            ENFORCE_EAGER="False",
             PPO_MAX_TOKEN_LEN_PER_GPU=12288,
             ROLLOUT_GPU_MEM_UTIL=0.48,
             PARAM_OFFLOAD="False",
@@ -513,6 +567,10 @@ def stage_rl_run(
             ROLLOUT_N=4,
             MAX_PROMPT_LENGTH=1536,
             MAX_RESPONSE_LENGTH=2560,
+            MAX_MODEL_LEN=6144,
+            MAX_NUM_SEQS=64,
+            MAX_NUM_BATCHED_TOKENS=6144,
+            ENFORCE_EAGER="False",
             PPO_MAX_TOKEN_LEN_PER_GPU=4096,
             ROLLOUT_GPU_MEM_UTIL=0.55,
             PARAM_OFFLOAD="True",
@@ -529,8 +587,12 @@ def stage_rl_run(
             ROLLOUT_N=4,
             MAX_PROMPT_LENGTH=1536,
             MAX_RESPONSE_LENGTH=2560,
+            MAX_MODEL_LEN=4096,
+            MAX_NUM_SEQS=32,
+            MAX_NUM_BATCHED_TOKENS=4096,
+            ENFORCE_EAGER="True",
             PPO_MAX_TOKEN_LEN_PER_GPU=4096,
-            ROLLOUT_GPU_MEM_UTIL=0.45,
+            ROLLOUT_GPU_MEM_UTIL=0.62,
             PARAM_OFFLOAD="True",
             OPTIM_OFFLOAD="True",
             OFFLOAD_POLICY="False",
@@ -551,11 +613,14 @@ def stage_rl_run(
     ckpt_dir = OUT_ROOT / f"ckpt_{exp_tag}"
 
     env = os.environ.copy()
+    # Do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True for colocated vLLM RL:
+    # vLLM enable_sleep_mode=True uses CuMemAllocator, which conflicts with expandable_segments
+    # (causing CUDACachingAllocator memory mapping OOM). verl toggles expandable_segments internally.
+    env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
     env.update(
         {
             "VERL_USE_UV": "0",
             "WANDB_MODE": "disabled",
-            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             "ALGO_MODE": algo_mode,
             "MODEL_PATH": str(init_model_dir),
             "DATA_DIR": str(data_dir),
@@ -588,7 +653,10 @@ def stage_rl_run(
         f"actor_rollout_ref.actor.fsdp_config.offload_policy={cfg['OFFLOAD_POLICY']}",
         f"actor_rollout_ref.actor.fsdp_config.model_dtype={cfg['MODEL_DTYPE']}",
         "actor_rollout_ref.actor.entropy_from_logits_with_chunking=True",
-        "actor_rollout_ref.rollout.max_model_len=8192",
+        f"actor_rollout_ref.rollout.max_model_len={cfg['MAX_MODEL_LEN']}",
+        f"actor_rollout_ref.rollout.max_num_seqs={cfg['MAX_NUM_SEQS']}",
+        f"actor_rollout_ref.rollout.max_num_batched_tokens={cfg['MAX_NUM_BATCHED_TOKENS']}",
+        f"actor_rollout_ref.rollout.enforce_eager={cfg['ENFORCE_EAGER']}",
         "data.filter_overlong_prompts_workers=8",
         f"trainer.total_training_steps={steps}",
         "trainer.val_before_train=False",
@@ -606,6 +674,8 @@ def stage_rl_run(
                 f"actor_rollout_ref.model.lora_rank={lora_r}",
                 f"actor_rollout_ref.model.lora_alpha={lora_r * 2}",
                 "actor_rollout_ref.model.target_modules=all-linear",
+                "actor_rollout_ref.model.exclude_modules=" + _hydra_quote(".*visual.*"),
+                "actor_rollout_ref.model.lora.enable_tower_connector_lora=False",
                 "actor_rollout_ref.rollout.load_format=safetensors",
                 "actor_rollout_ref.rollout.layered_summon=True",
             ]
@@ -631,11 +701,14 @@ def stage_rl_run(
 
 
 def stage_eval_all(*, max_samples: int = 500) -> None:
+    tier, _ = detect_gpu_tier()
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
     eval_dir = OUT_ROOT / "benchmark_eval"
     eval_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_DIR)
+
+    extra_eval_flags = ["--max-model-len", "4608", "--enforce-eager"] if tier == "L4_24G" else []
 
     models = [
         ("g0_base", MODEL_DIR),
@@ -643,6 +716,10 @@ def stage_eval_all(*, max_samples: int = 500) -> None:
         ("g2_sft_dapo", OUT_ROOT / "g2_sft_dapo_v2"),
         ("g3_sft_mrdapo", OUT_ROOT / "g3_sft_mrdapo_v2"),
     ]
+    for _, mpath in models:
+        if mpath.parent == OUT_ROOT:
+            _restore_from_drive_if_missing(mpath, f"checkpoints/{mpath.name}", marker="config.json")
+
     datasets_cfg = [
         ("chartqa_test", ZOOM_DATA_DIR / "test.parquet"),
         ("synthetic_test", SYN_DATA_DIR / "test.parquet"),
@@ -655,26 +732,29 @@ def stage_eval_all(*, max_samples: int = 500) -> None:
         # Direct efficiency baselines on base model (High-Res Direct & Thumb Direct)
         for direct_mode in ("high_res_direct", "thumb_direct"):
             out_json = eval_dir / f"g0_base_{direct_mode}_{ds_name}.json"
-            _run(
-                [
-                    sys.executable,
-                    str(REPO_DIR / "examples/vistool_trainer/eval_v2_benchmark.py"),
-                    "--model-path",
-                    str(MODEL_DIR),
-                    "--data-path",
-                    str(ds_path),
-                    "--mode",
-                    direct_mode,
-                    "--max-samples",
-                    str(max_samples),
-                    "--label",
-                    f"g0_base_{direct_mode}_{ds_name}",
-                    "--output-json",
-                    str(out_json),
-                ],
-                cwd=REPO_DIR,
-                env=env,
-            )
+            if not out_json.is_file():
+                _run(
+                    [
+                        sys.executable,
+                        str(REPO_DIR / "examples/vistool_trainer/eval_v2_benchmark.py"),
+                        "--model-path",
+                        str(MODEL_DIR),
+                        "--data-path",
+                        str(ds_path),
+                        "--mode",
+                        direct_mode,
+                        "--max-samples",
+                        str(max_samples),
+                        "--label",
+                        f"g0_base_{direct_mode}_{ds_name}",
+                        "--output-json",
+                        str(out_json),
+                        *extra_eval_flags,
+                    ],
+                    cwd=REPO_DIR,
+                    env=env,
+                )
+                _backup_to_drive(out_json, f"results/benchmark_eval/{out_json.name}")
             all_summaries.append(json.loads(out_json.read_text(encoding="utf-8"))["summary"])
 
         for tag, mpath in models:
@@ -682,26 +762,29 @@ def stage_eval_all(*, max_samples: int = 500) -> None:
                 print(f"[Eval] Skipping missing checkpoint {tag}: {mpath}")
                 continue
             out_json = eval_dir / f"{tag}_agent_{ds_name}.json"
-            _run(
-                [
-                    sys.executable,
-                    str(REPO_DIR / "examples/vistool_trainer/eval_v2_benchmark.py"),
-                    "--model-path",
-                    str(mpath),
-                    "--data-path",
-                    str(ds_path),
-                    "--mode",
-                    "agent",
-                    "--max-samples",
-                    str(max_samples),
-                    "--label",
-                    f"{tag}_{ds_name}",
-                    "--output-json",
-                    str(out_json),
-                ],
-                cwd=REPO_DIR,
-                env=env,
-            )
+            if not out_json.is_file():
+                _run(
+                    [
+                        sys.executable,
+                        str(REPO_DIR / "examples/vistool_trainer/eval_v2_benchmark.py"),
+                        "--model-path",
+                        str(mpath),
+                        "--data-path",
+                        str(ds_path),
+                        "--mode",
+                        "agent",
+                        "--max-samples",
+                        str(max_samples),
+                        "--label",
+                        f"{tag}_{ds_name}",
+                        "--output-json",
+                        str(out_json),
+                        *extra_eval_flags,
+                    ],
+                    cwd=REPO_DIR,
+                    env=env,
+                )
+                _backup_to_drive(out_json, f"results/benchmark_eval/{out_json.name}")
             all_summaries.append(json.loads(out_json.read_text(encoding="utf-8"))["summary"])
 
     summary_path = eval_dir / "all_eval_summaries.json"

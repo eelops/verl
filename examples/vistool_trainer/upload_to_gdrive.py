@@ -152,14 +152,86 @@ def upload_path(service: Any, local_path: Path, drive_rel_path: str) -> int:
     return count
 
 
+def _find_path_entry(service: Any, drive_rel_path: str) -> dict[str, Any] | None:
+    parts = [p for p in drive_rel_path.replace("\\", "/").split("/") if p]
+    parent_id = "root"
+    entry: dict[str, Any] | None = None
+    for part in parts:
+        q = f"name = '{_escape_q(part)}' and '{parent_id}' in parents and trashed = false"
+        res = service.files().list(q=q, spaces="drive", fields="files(id, name, mimeType)", pageSize=5).execute()
+        files = res.get("files", [])
+        if not files:
+            return None
+        entry = files[0]
+        parent_id = entry["id"]
+    return entry
+
+
+def _download_file(service: Any, file_id: str, local_file: Path) -> None:
+    from googleapiclient.http import MediaIoBaseDownload
+
+    local_file.parent.mkdir(parents=True, exist_ok=True)
+    req = service.files().get_media(fileId=file_id)
+    with local_file.open("wb") as fh:
+        downloader = MediaIoBaseDownload(fh, req, chunksize=CHUNK_SIZE_BYTES)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+    size_mb = local_file.stat().st_size / (1024**2)
+    print(f"[Drive] Downloaded {local_file.name} ({size_mb:.2f} MiB) -> {local_file}", flush=True)
+
+
+def download_path(service: Any, drive_rel_path: str, local_dest: Path) -> int:
+    entry = _find_path_entry(service, drive_rel_path)
+    if entry is None:
+        raise FileNotFoundError(f"Drive path not found: MyDrive/{drive_rel_path}")
+    folder_mime = "application/vnd.google-apps.folder"
+    if entry["mimeType"] != folder_mime:
+        _download_file(service, entry["id"], local_dest)
+        return 1
+
+    count = 0
+
+    def _walk(folder_id: str, dst_dir: Path) -> None:
+        nonlocal count
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        page_token = None
+        while True:
+            res = (
+                service.files()
+                .list(
+                    q=f"'{folder_id}' in parents and trashed = false",
+                    spaces="drive",
+                    fields="nextPageToken, files(id, name, mimeType)",
+                    pageSize=100,
+                    pageToken=page_token,
+                )
+                .execute()
+            )
+            for item in res.get("files", []):
+                if item["mimeType"] == folder_mime:
+                    _walk(item["id"], dst_dir / item["name"])
+                else:
+                    _download_file(service, item["id"], dst_dir / item["name"])
+                    count += 1
+            page_token = res.get("nextPageToken")
+            if not page_token:
+                break
+
+    _walk(entry["id"], local_dest)
+    return count
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Authorize and upload VisTool-RL checkpoints to Google Drive.")
+    parser = argparse.ArgumentParser(description="Authorize and sync VisTool-RL checkpoints with Google Drive.")
     parser.add_argument("--auth", action="store_true", help="Run one-time interactive OAuth2 browser consent.")
     parser.add_argument("--client-id", default="")
     parser.add_argument("--client-secret-file", default="")
     parser.add_argument("--token-path", default=str(DEFAULT_TOKEN_PATH))
     parser.add_argument("--upload", default="", help="Local file or directory to upload.")
     parser.add_argument("--drive-path", default="vistool_rl_v2", help="Destination path inside Google Drive MyDrive.")
+    parser.add_argument("--download", default="", help="Drive relative path inside MyDrive to download.")
+    parser.add_argument("--local-dest", default="", help="Local destination path for --download.")
     parser.add_argument("--verify", action="store_true", help="Verify token works by ensuring vistool_rl_v2 folder.")
     args = parser.parse_args()
 
@@ -168,7 +240,7 @@ def main() -> None:
         assert args.client_id and args.client_secret_file, "--auth requires --client-id and --client-secret-file."
         run_local_auth(args.client_id, Path(args.client_secret_file), token_path)
 
-    if args.verify or args.upload:
+    if args.verify or args.upload or args.download:
         service = _build_drive_service(token_path)
         if args.verify:
             fid = _ensure_folder(service, ["vistool_rl_v2"])
@@ -176,6 +248,10 @@ def main() -> None:
         if args.upload:
             n = upload_path(service, Path(args.upload), args.drive_path)
             print(f"[Drive Upload] Done: {n} file(s) synced to MyDrive/{args.drive_path}", flush=True)
+        if args.download:
+            assert args.local_dest, "--download requires --local-dest."
+            n = download_path(service, args.download, Path(args.local_dest))
+            print(f"[Drive Download] Done: {n} file(s) restored to {args.local_dest}", flush=True)
 
 
 if __name__ == "__main__":

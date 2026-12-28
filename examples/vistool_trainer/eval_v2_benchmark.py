@@ -170,6 +170,8 @@ def main() -> None:
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.75)
     parser.add_argument("--max-model-len", type=int, default=6144)
+    parser.add_argument("--max-num-seqs", type=int, default=64)
+    parser.add_argument("--enforce-eager", action="store_true")
     parser.add_argument("--label", default="")
     parser.add_argument("--output-json", required=True)
     args = parser.parse_args()
@@ -191,6 +193,8 @@ def main() -> None:
         model=args.model_path,
         gpu_memory_utilization=args.gpu_memory_utilization,
         max_model_len=args.max_model_len,
+        max_num_seqs=args.max_num_seqs,
+        enforce_eager=args.enforce_eager,
         limit_mm_per_prompt={"image": 3},
     )
     try:
