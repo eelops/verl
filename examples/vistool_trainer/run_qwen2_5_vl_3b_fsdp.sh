@@ -24,6 +24,9 @@ ppo_mini_batch_size=${PPO_MINI_BATCH_SIZE:-32}
 max_prompt_length=${MAX_PROMPT_LENGTH:-2048}
 max_response_length=${MAX_RESPONSE_LENGTH:-2048}
 ppo_max_token_len_per_gpu=${PPO_MAX_TOKEN_LEN_PER_GPU:-16384}
+max_assistant_turns=${MAX_ASSISTANT_TURNS:-2}
+max_parallel_calls=${MAX_PARALLEL_CALLS:-1}
+overlong_buffer_len=${OVERLONG_BUFFER_LEN:-512}
 
 actor_lr=${ACTOR_LR:-1e-6}
 rollout_tp=${ROLLOUT_TP:-1}
@@ -136,8 +139,8 @@ ROLLOUT=(
     actor_rollout_ref.rollout.agent.default_agent_loop=${DEFAULT_AGENT_LOOP}
     actor_rollout_ref.rollout.multi_turn.enable=${MULTI_TURN_ENABLE}
     actor_rollout_ref.rollout.multi_turn.format=hermes
-    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=2
-    actor_rollout_ref.rollout.multi_turn.max_parallel_calls=1
+    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=${max_assistant_turns}
+    actor_rollout_ref.rollout.multi_turn.max_parallel_calls=${max_parallel_calls}
 )
 
 if [ "${MULTI_TURN_ENABLE}" = "True" ]; then
@@ -150,7 +153,7 @@ REWARD=(
     reward.reward_manager.name=dapo
     +reward.reward_kwargs.max_resp_len=${max_response_length}
     +reward.reward_kwargs.overlong_buffer_cfg.enable=True
-    +reward.reward_kwargs.overlong_buffer_cfg.len=512
+    +reward.reward_kwargs.overlong_buffer_cfg.len=${overlong_buffer_len}
     +reward.reward_kwargs.overlong_buffer_cfg.penalty_factor=1.0
     +reward.reward_kwargs.overlong_buffer_cfg.log=True
 )

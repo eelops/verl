@@ -1,0 +1,228 @@
+# Copyright 2026 Bytedance Ltd. and/or its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""CPU unit tests for VisTool-RL 2.0 (CalculatorTool, high-res zoom_in, v2 reward, data isolation)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from examples.data_preprocess.chartqa_v2_multiturn_w_tool import (
+    build_v2_record,
+    downsample_image_bytes,
+    extract_chart_id,
+    isolate_train_dev_by_chart,
+)
+from verl.experimental.agent_loop.tools.calculator_tool import CalculatorTool, evaluate_math_expression
+from verl.experimental.agent_loop.tools.chart_vision_tool import ImageCropZoomTool
+from verl.experimental.reward_loop.reward_score import default_compute_score
+from verl.experimental.reward_loop.reward_score.chartqa_vcot import compute_score
+
+
+@dataclass
+class _FakeAgentData:
+    image_data: list[Image.Image] = field(default_factory=list)
+    extra_fields: dict = field(default_factory=dict)
+
+
+class TestVisToolV2OnCPU(unittest.IsolatedAsyncioTestCase):
+    """Verify VisTool-RL 2.0 tools, high-res zoom mapping, reward penalties, and chart isolation."""
+
+    def test_calculator_safe_evaluator(self):
+        val, ok, msg = evaluate_math_expression("(358.2 - 271.6) / 271.6 * 100")
+        self.assertTrue(ok)
+        self.assertAlmostEqual(val, 31.885125184, places=5)
+        payload = json.loads(msg)
+        self.assertEqual(payload["result"], "31.885125")
+
+        # Supports safe functions & unicode operators
+        val2, ok2, _ = evaluate_math_expression("round(mean([10, 20, 30]) × 1.5, 2)")
+        self.assertTrue(ok2)
+        self.assertAlmostEqual(val2, 30.0)
+
+        # Rejects division by zero, arbitrary code execution, attribute traversal, and huge powers
+        for bad in [
+            "1 / 0",
+            "__import__('os').system('echo pwn')",
+            "(1).__class__.__bases__",
+            "2 ** 50000",
+            "",
+            "import math",
+        ]:
+            _, ok_bad, _ = evaluate_math_expression(bad)
+            self.assertFalse(ok_bad, f"Expected failure for {bad!r}")
+
+    async def test_calculator_tool_records_agent_data_state(self):
+        tool = CalculatorTool(config={"type": "native", "max_expr_len": 256, "valid_tool_reward": 0.0})
+        agent_data = _FakeAgentData()
+        inst_id, _ = await tool.create()
+
+        resp_ok, rew_ok, meta_ok = await tool.execute(inst_id, {"expression": "120 + 45.5"}, agent_data=agent_data)
+        self.assertTrue(meta_ok["tool_valid"])
+        self.assertEqual(rew_ok, 0.0)
+        self.assertIn("165.5", resp_ok.text)
+
+        _, _, meta_bad = await tool.execute(inst_id, {"expression": "1 / 0"}, agent_data=agent_data)
+        self.assertFalse(meta_bad["tool_valid"])
+        await tool.release(inst_id)
+
+        self.assertEqual(agent_data.extra_fields["vistool_total_calls"], 2)
+        self.assertEqual(agent_data.extra_fields["vistool_valid_calls"], 1)
+        self.assertEqual(len(agent_data.extra_fields["vistool_history"]), 2)
+
+    async def test_zoom_in_maps_thumbnail_coords_to_high_res_raw_image(self):
+        # Create a 1200x900 high-res image with a distinct red marker in the top-left quadrant [120, 90, 480, 360].
+        hi_res = Image.new("RGB", (1200, 900), color=(255, 255, 255))
+        draw = ImageDraw.Draw(hi_res)
+        # Draw fine 1px alternating green/red stripes inside the target region that blur away at low resolution.
+        for x in range(180, 420, 4):
+            draw.line([(x, 120), (x, 330)], fill=(220, 20, 20), width=2)
+            draw.line([(x + 2, 120), (x + 2, 330)], fill=(20, 200, 20), width=2)
+
+        thumb = hi_res.resize((400, 300), resample=Image.Resampling.BICUBIC)
+        agent_data = _FakeAgentData(image_data=[thumb])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hi_path = Path(tmpdir) / "hi.png"
+            hi_res.save(hi_path, format="PNG")
+
+            tool = ImageCropZoomTool(
+                config={"type": "native", "coord_space": "pixel", "crop_from_raw_image": True, "min_output_side": 224}
+            )
+            inst_id, _ = await tool.create(
+                create_kwargs={
+                    "raw_image_path": str(hi_path),
+                    "orig_size": [1200, 900],
+                    "thumb_size": [400, 300],
+                }
+            )
+            # Predict pixel coordinates in THUMBNAIL space (400x300): [40, 30, 160, 120] -> maps to [120, 90, 480, 360]
+            resp, _, meta = await tool.execute(inst_id, {"bbox_2d": [40, 30, 160, 120]}, agent_data=agent_data)
+            await tool.release(inst_id)
+
+        self.assertTrue(meta["tool_valid"])
+        self.assertIsNotNone(resp.image)
+        cropped = resp.image[0]
+        # Mapped crop is 360x270 on the high-res image (larger than 224, so exact native high-res crop!).
+        self.assertEqual(cropped.size, (360, 270))
+        arr = np.asarray(cropped)
+        # Verify sharp unblurred red/green pixels from the original high-res image survived!
+        self.assertGreater(int((arr[:, :, 0] > 200).sum()), 1000)
+        self.assertGreater(int((arr[:, :, 1] > 180).sum()), 1000)
+
+    def test_v2_reward_penalizes_invalid_calls_and_tracks_chaining(self):
+        extra = {
+            "vistool_total_calls": 3,
+            "vistool_valid_calls": 2,
+            "vistool_history": [
+                {"tool": "zoom_in", "valid": True},
+                {"tool": "calculator", "valid": False},
+                {"tool": "calculator", "valid": True},
+            ],
+            "num_turns": 3,
+        }
+        # v1 default preset keeps invalid_tool_penalty=0.0
+        res_v1 = default_compute_score("chartqa_vcot", "FINAL ANSWER: 31.89%. TERMINATE", "31.89%", extra_info=extra)
+        self.assertAlmostEqual(res_v1["score"], 1.0)
+        self.assertEqual(res_v1["multi_tool_chain"], 1.0)
+
+        # v2 preset applies -0.10 per invalid tool call and 0.0 per valid call
+        res_v2 = default_compute_score("chartqa_v2", "FINAL ANSWER: 31.89%. TERMINATE", "31.89%", extra_info=extra)
+        self.assertAlmostEqual(res_v2["acc"], 1.0)
+        self.assertAlmostEqual(res_v2["score"], 0.90)
+        self.assertEqual(res_v2["tool_invalid_calls"], 1.0)
+        self.assertEqual(res_v2["calc_valid_calls"], 1.0)
+        self.assertEqual(res_v2["zoom_valid_calls"], 1.0)
+        self.assertEqual(res_v2["multi_tool_chain"], 1.0)
+
+        # Clean direct answer has zero penalty
+        res_direct = compute_score(
+            "FINAL ANSWER: 2023. TERMINATE", "2023", extra_info={}, invalid_tool_penalty=0.10, tool_cost_penalty=0.0
+        )
+        self.assertAlmostEqual(res_direct["score"], 1.0)
+
+    def test_chart_id_isolation_and_no_axis_leak_in_v2_preprocessor(self):
+        train = [{"id": f"t{i}", "image": f"ChartQA/train/png/chart_{i // 2}.png", "question": "q", "answer": "1"} for i in range(40)]
+        val = [{"id": f"v{i}", "image": f"ChartQA/val/png/chart_val_{i}.png", "question": "q", "answer": "1"} for i in range(6)]
+        test = [{"id": "x0", "image": "ChartQA/test/png/chart_0.png", "question": "q", "answer": "1"}]
+
+        new_train, new_dev = isolate_train_dev_by_chart(train, val, test, target_dev_size=14, seed=42)
+        train_c = {extract_chart_id(r) for r in new_train}
+        dev_c = {extract_chart_id(r) for r in new_dev}
+        test_c = {extract_chart_id(r) for r in test}
+        self.assertTrue(train_c.isdisjoint(dev_c))
+        self.assertTrue(train_c.isdisjoint(test_c))
+        self.assertTrue(dev_c.isdisjoint(test_c))
+        self.assertGreaterEqual(len(new_dev), 14)
+
+        # Verify no axis label leak in prompt and proper downsampling
+        buf = Image.new("RGB", (840, 560), color=(255, 255, 255))
+        import io as _io
+
+        raw_io = _io.BytesIO()
+        buf.save(raw_io, format="PNG")
+        thumb_bytes, thumb_size = downsample_image_bytes(raw_io.getvalue(), (840, 560), thumb_scale=0.5)
+        self.assertEqual(thumb_size, (420, 280))
+
+        row = build_v2_record(
+            {"id": "1", "image": "c.png", "question": "What is A+B?", "answer": "5", "x_values": ["A", "B"]},
+            image_bytes=thumb_bytes,
+            orig_size=(840, 560),
+            thumb_size=thumb_size,
+            raw_image_path="/tmp/c.png",
+            split="train",
+            idx=0,
+            tool_mode="zoom_calc",
+        )
+        self.assertEqual(row["data_source"], "chartqa_v2")
+        self.assertNotIn("Available x-axis labels", row["prompt"][1]["content"])
+        self.assertIn("zoom_in", row["extra_info"]["tools_kwargs"])
+
+    def test_synthetic_chart_generator_produces_valid_rl_and_sft(self):
+        try:
+            from examples.data_preprocess.generate_synthetic_charts import generate_split
+        except ImportError as exc:
+            self.skipTest(f"Optional synthetic generator dependency missing: {exc}")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rl_rows, sft_rows = generate_split(
+                "train",
+                6,
+                out_dir=Path(tmpdir),
+                seed=123,
+                tool_mode="zoom_calc",
+                thumb_scale=0.35,
+                export_sft=True,
+            )
+            self.assertEqual(len(rl_rows), 6)
+            self.assertEqual(len(sft_rows), 6)
+            for row in rl_rows:
+                self.assertEqual(row["data_source"], "chartqa_v2")
+                self.assertTrue(Path(row["extra_info"]["orig_image_path"]).is_file())
+                expr = row["extra_info"]["oracle_expression"]
+                if expr:
+                    val, ok, _ = evaluate_math_expression(expr)
+                    self.assertTrue(ok, f"Oracle expression failed: {expr}")
+                    res = compute_score(f"FINAL ANSWER: {val}. TERMINATE", row["reward_model"]["ground_truth"])
+                    self.assertEqual(res["acc"], 1.0, f"Oracle expr mismatch: {val} vs {row['reward_model']['ground_truth']}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -222,6 +222,25 @@ def _extract_tool_names(info: dict[str, Any]) -> tuple[str, str]:
     return ",".join(valid_names), ",".join(called_names)
 
 
+def _extract_tool_breakdown(info: dict[str, Any]) -> tuple[int, int, float]:
+    """Return ``(calc_valid_calls, zoom_valid_calls, multi_tool_chain)`` from ``vistool_history``."""
+    history = info.get("vistool_history")
+    if not isinstance(history, list):
+        return 0, 0, 0.0
+    calc_valid = 0
+    zoom_valid = 0
+    for entry in history:
+        if not isinstance(entry, dict) or not entry.get("valid"):
+            continue
+        name = str(entry.get("tool", "")).strip().lower()
+        if name == "calculator":
+            calc_valid += 1
+        elif name in ("zoom_in", "crop_and_zoom"):
+            zoom_valid += 1
+    chained = 1.0 if (calc_valid > 0 and zoom_valid > 0) else 0.0
+    return calc_valid, zoom_valid, chained
+
+
 def compute_score(
     solution_str: str,
     ground_truth: Any,
@@ -229,6 +248,8 @@ def compute_score(
     *,
     rel_tol: float = 0.05,
     format_weight: float = 0.0,
+    invalid_tool_penalty: float = 0.0,
+    tool_cost_penalty: float = 0.0,
 ) -> dict[str, Any]:
     """Compute anti-hacking verifiable reward and tool diagnostics for ChartQA trajectories.
 
@@ -245,12 +266,19 @@ def compute_score(
         format_weight: Optional blend weight for ``format_reward`` in ``score``.
             Defaults to ``0.0`` (pure binary accuracy) to keep RLVR clean and
             compatible with DAPO ``filter_groups`` and GDPO decoupled normalization.
+        invalid_tool_penalty: Penalty subtracted per invalid tool call
+            (``N_total - N_valid``). Defaults to ``0.0`` for v1 compatibility;
+            ``chartqa_v2`` preset uses ``0.10``.
+        tool_cost_penalty: Optional penalty subtracted per tool call
+            (``N_total``). Defaults to ``0.0`` so early RL does not accelerate
+            tool collapse; enable only for efficiency ablations after convergence.
 
     Returns:
         Dictionary with keys ``score``, ``acc``, ``format_reward``, ``tool_valid``,
-        ``tool_valid_calls``, ``tool_total_calls``, ``num_turns``,
-        ``perturbation_degenerate``, ``random_box_iou``, ``sample_id``,
-        ``tool_names``, and ``called_tool_names``.
+        ``tool_valid_calls``, ``tool_total_calls``, ``tool_invalid_calls``,
+        ``calc_valid_calls``, ``zoom_valid_calls``, ``multi_tool_chain``,
+        ``num_turns``, ``perturbation_degenerate``, ``random_box_iou``,
+        ``sample_id``, ``tool_names``, and ``called_tool_names``.
     """
     extracted, format_ok = extract_final_answer(solution_str)
     gt_items = _split_ground_truth(ground_truth)
@@ -262,16 +290,24 @@ def compute_score(
         acc = 0.0
 
     format_score = 1.0 if format_ok else 0.0
-    overall = (1.0 - format_weight) * acc + format_weight * format_score
 
     info = extra_info if isinstance(extra_info, dict) else {}
     valid_calls = int(info.get("vistool_valid_calls", 0) or 0)
     total_calls = int(info.get("vistool_total_calls", 0) or 0)
+    invalid_calls = max(0, total_calls - valid_calls)
     num_turns = int(info.get("num_turns", 1) or 1)
     perturbation_degenerate = 1.0 if bool(info.get("vistool_perturbation_degenerate", False)) else 0.0
     raw_iou = info.get("vistool_random_box_iou")
     random_box_iou = float(raw_iou) if raw_iou is not None else None
     valid_tool_names, called_tool_names = _extract_tool_names(info)
+    calc_valid_calls, zoom_valid_calls, multi_tool_chain = _extract_tool_breakdown(info)
+
+    overall = (
+        (1.0 - format_weight) * acc
+        + format_weight * format_score
+        - float(invalid_tool_penalty) * invalid_calls
+        - float(tool_cost_penalty) * total_calls
+    )
 
     return {
         "score": float(overall),
@@ -280,6 +316,10 @@ def compute_score(
         "tool_valid": 1.0 if valid_calls > 0 else 0.0,
         "tool_valid_calls": float(valid_calls),
         "tool_total_calls": float(total_calls),
+        "tool_invalid_calls": float(invalid_calls),
+        "calc_valid_calls": float(calc_valid_calls),
+        "zoom_valid_calls": float(zoom_valid_calls),
+        "multi_tool_chain": float(multi_tool_chain),
         "num_turns": float(num_turns),
         "perturbation_degenerate": perturbation_degenerate,
         "random_box_iou": random_box_iou,

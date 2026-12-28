@@ -23,6 +23,7 @@ REWARD_PRESETS: tuple[str, ...] = (
     "math_dapo",
     "geo3k",
     "chartqa_vcot",
+    "chartqa_v2",
 )
 
 
@@ -58,6 +59,8 @@ def _builtin_preset_for_data_source(data_source: str) -> str | None:
         return "geo3k"
     if data_source in ["chartqa_vcot", "chartqa"]:
         return "chartqa_vcot"
+    if data_source in ["chartqa_v2", "synthetic_charts_v2", "vistool_v2"]:
+        return "chartqa_v2"
     return None
 
 
@@ -107,6 +110,16 @@ def _compute_preset_score(
         from . import chartqa_vcot
 
         return chartqa_vcot.compute_score(solution_str, ground_truth, extra_info=extra_info)
+    if preset_name == "chartqa_v2":
+        from . import chartqa_vcot
+
+        return chartqa_vcot.compute_score(
+            solution_str,
+            ground_truth,
+            extra_info=extra_info,
+            invalid_tool_penalty=0.10,
+            tool_cost_penalty=0.0,
+        )
     raise NotImplementedError(f"Preset reward function is not implemented for {preset_name=}")
 
 

@@ -30,9 +30,13 @@ and faithfulness evaluation.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
+import os
 import random
+from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -740,7 +744,14 @@ class ChartFocusTool(BaseTool):
 
 
 class ImageCropZoomTool(BaseTool):
-    """Annotation-free ``BaseTool`` that crops and zooms arbitrary image regions."""
+    """Annotation-free ``BaseTool`` that crops and zooms arbitrary image regions.
+
+    When ``crop_from_raw_image=True`` and high-resolution image metadata
+    (``raw_image``, ``raw_image_path``, or ``raw_image_bytes``) is passed via
+    ``tools_kwargs.<tool_name>.create_kwargs``, coordinates predicted on the
+    downsampled turn-1 thumbnail are affinely mapped onto the original high-res
+    image before cropping so the tool genuinely recovers missing visual detail.
+    """
 
     def __init__(self, config: dict, tool_schema: Optional[OpenAIFunctionToolSchema] = None):
         self.coord_space: str = str(config.get("coord_space", "pixel"))
@@ -748,6 +759,7 @@ class ImageCropZoomTool(BaseTool):
             tool_schema = self._default_schema(coord_space=self.coord_space)
         super().__init__(config, tool_schema)
         self.min_output_side: int = int(config.get("min_output_side", 224))
+        self.crop_from_raw_image: bool = bool(config.get("crop_from_raw_image", False))
         self.perturbation: str = str(config.get("perturbation", "none"))
         self.valid_tool_reward: float = float(config.get("valid_tool_reward", 0.0))
         self._instance_dict: dict[str, dict[str, Any]] = {}
@@ -792,27 +804,71 @@ class ImageCropZoomTool(BaseTool):
         inst_id = instance_id or str(uuid4())
         payload = dict(create_kwargs or {})
         payload.update(kwargs)
-        self._instance_dict[inst_id] = {"raw_image": payload.get("raw_image")}
+        self._instance_dict[inst_id] = {
+            "raw_image": payload.get("raw_image"),
+            "raw_image_path": payload.get("raw_image_path"),
+            "raw_image_bytes": payload.get("raw_image_bytes"),
+            "orig_size": tuple(payload["orig_size"]) if payload.get("orig_size") else None,
+            "thumb_size": tuple(payload["thumb_size"]) if payload.get("thumb_size") else None,
+        }
         return inst_id, ToolResponse()
+
+    @staticmethod
+    def _load_high_res_image(state: dict[str, Any]) -> Optional[Image.Image]:
+        raw_img = state.get("raw_image")
+        if isinstance(raw_img, Image.Image):
+            return raw_img
+        raw_bytes = state.get("raw_image_bytes")
+        if isinstance(raw_bytes, bytes) and raw_bytes:
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                return img.convert("RGB")
+        if isinstance(raw_bytes, str) and raw_bytes.strip():
+            decoded = base64.b64decode(raw_bytes)
+            with Image.open(io.BytesIO(decoded)) as img:
+                return img.convert("RGB")
+        raw_path = state.get("raw_image_path")
+        if isinstance(raw_path, str) and raw_path.strip() and os.path.isfile(raw_path):
+            with Image.open(Path(raw_path)) as img:
+                return img.convert("RGB")
+        return None
 
     async def execute(self, instance_id: str, parameters: dict[str, Any], **kwargs) -> tuple[ToolResponse, float, dict]:
         """Crop and zoom into ``bbox_2d`` and return the zoomed image in ``ToolResponse``."""
         state = self._instance_dict.get(instance_id, {})
         agent_data = kwargs.get("agent_data")
-        src_image = _extract_source_image(state, kwargs)
+        input_image = _extract_source_image(state, kwargs)
+        high_res_image = self._load_high_res_image(state) if self.crop_from_raw_image else None
+        src_image = high_res_image if high_res_image is not None else input_image
         if src_image is None:
             _record_agent_tool_state(agent_data, tool_name=self.name, valid=False, perturbation=self.perturbation)
             return (
-                ToolResponse(text="Tool error: no input image available for crop_and_zoom."),
+                ToolResponse(text=f"Tool error: no input image available for {self.name}."),
                 0.0,
                 {"tool_valid": False, "perturbation": self.perturbation},
             )
 
         bbox_2d = parameters.get("bbox_2d")
+        effective_bbox = bbox_2d
+        if (
+            high_res_image is not None
+            and self.coord_space == "pixel"
+            and isinstance(bbox_2d, (list, tuple))
+            and len(bbox_2d) == 4
+        ):
+            ref_size = input_image.size if input_image is not None else state.get("thumb_size")
+            if ref_size is not None and ref_size[0] > 0 and ref_size[1] > 0 and ref_size != high_res_image.size:
+                try:
+                    sx = float(high_res_image.size[0]) / float(ref_size[0])
+                    sy = float(high_res_image.size[1]) / float(ref_size[1])
+                    rx1, ry1, rx2, ry2 = [float(v) for v in bbox_2d]
+                    effective_bbox = [rx1 * sx, ry1 * sy, rx2 * sx, ry2 * sy]
+                except (TypeError, ValueError):
+                    effective_bbox = bbox_2d
+
         diag: dict[str, Any] = {}
         cropped, valid, message = apply_crop_and_zoom(
             src_image,
-            bbox_2d,
+            effective_bbox,
             coord_space=self.coord_space,
             min_output_side=self.min_output_side,
             perturbation=self.perturbation,
