@@ -1,0 +1,24 @@
+{
+  "model_path": "/content/vistool_v3_outputs/g1_sft_v3",
+  "pass_k": 8,
+  "temperature": 0.8,
+  "total_candidates": 2600,
+  "kept_train_rows": 1755,
+  "keep_rate": 0.675,
+  "val_rows": 160,
+  "elapsed_s": 2018.0,
+  "by_domain": {
+    "chartqa": {
+      "total": 1600,
+      "kept_mixed": 1049,
+      "all_wrong_0": 360,
+      "all_right_k": 191
+    },
+    "synthetic": {
+      "total": 1000,
+      "all_right_k": 153,
+      "kept_mixed": 706,
+      "all_wrong_0": 141
+    }
+  }
+}
