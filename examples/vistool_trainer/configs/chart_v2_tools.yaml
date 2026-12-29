@@ -26,6 +26,7 @@ tools:
       coord_space: pixel
       crop_from_raw_image: true
       min_output_side: 224
+      bbox_pad_ratio: 0.08
       perturbation: none
       valid_tool_reward: 0.0
     tool_schema:

@@ -259,6 +259,36 @@ class TestVisToolV2OnCPU(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(parsed[2])
         self.assertIsNone(parse_hermes_tool_call("FINAL ANSWER: 15. TERMINATE"))
 
+    def test_v3_zoom_cap_padding_and_clean_ablation_prompts(self):
+        from examples.vistool_trainer.eval_v2_benchmark import select_system_prompt
+        from verl.experimental.agent_loop.tools.chart_vision_tool import _compute_zoomed_size, apply_crop_and_zoom
+
+        # 1. _compute_zoomed_size must never upscale a skinny bar strip past original dimensions.
+        self.assertEqual(_compute_zoomed_size((790, 34), 224, max_size=(800, 660)), (800, 34))
+        self.assertEqual(_compute_zoomed_size((100, 80), 224, max_size=(800, 660)), (280, 224))
+
+        # 2. Lightweight bbox padding expands crop context while staying clamped to image bounds.
+        img = Image.new("RGB", (1000, 800), color=(255, 255, 255))
+        cropped, ok, _ = apply_crop_and_zoom(
+            img, [200, 200, 500, 400], coord_space="pixel", min_output_side=224, bbox_pad_ratio=0.08
+        )
+        self.assertTrue(ok and cropped is not None)
+        # 300x200 padded by 8% -> 24px each side horizontally (348) and 16px each side vertically (232).
+        self.assertEqual(cropped.size, (348, 232))
+
+        # 3. Clean ablation prompt must scrub disabled tools completely.
+        p_no_calc = select_system_prompt("agent", {"calculator"})
+        self.assertIn("zoom_in", p_no_calc)
+        self.assertNotIn("calculator", p_no_calc)
+
+        p_no_zoom = select_system_prompt("agent", {"zoom_in"})
+        self.assertIn("calculator", p_no_zoom)
+        self.assertNotIn("zoom_in", p_no_zoom)
+
+        p_none = select_system_prompt("agent", {"zoom_in", "calculator"})
+        self.assertNotIn("zoom_in", p_none)
+        self.assertNotIn("calculator", p_none)
+
 
 if __name__ == "__main__":
     unittest.main()

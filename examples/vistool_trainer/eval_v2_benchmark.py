@@ -43,12 +43,41 @@ import yaml
 from PIL import Image
 
 from examples.data_preprocess.chartqa_v2_multiturn_w_tool import (
+    SYSTEM_PROMPT_CALC,
     SYSTEM_PROMPT_ZOOM_CALC,
     estimate_qwen_vl_tokens,
 )
 from verl.experimental.agent_loop.tools.calculator_tool import CalculatorTool
 from verl.experimental.agent_loop.tools.chart_vision_tool import ImageCropZoomTool
 from verl.experimental.reward_loop.reward_score.chartqa_vcot import compute_score
+
+SYSTEM_PROMPT_ZOOM_ONLY = (
+    "You are an expert visual chart analyst. Answer the user's question accurately based on the chart image. "
+    "When numbers, labels, bars, or subplots are small or dense, call `zoom_in` with pixel coordinates "
+    "`[x1, y1, x2, y2]` on the current image to inspect the high-resolution local region. If the answer is "
+    "already clear, answer directly without calling unnecessary tools. Always end your final response with "
+    "`FINAL ANSWER: <answer>. TERMINATE` (separate multiple answers with `||`)."
+)
+
+SYSTEM_PROMPT_DIRECT = (
+    "You are an expert visual chart analyst. Answer the user's question accurately based on the chart image. "
+    "Always end your final response with `FINAL ANSWER: <answer>. TERMINATE` (separate multiple answers with `||`)."
+)
+
+
+def select_system_prompt(mode: str, disabled: set[str]) -> str:
+    """Choose a system prompt that mentions ONLY the enabled tools (zero prompt/schema mismatch in ablations)."""
+    if mode != "agent":
+        return SYSTEM_PROMPT_DIRECT
+    zoom_on = ("zoom_in" not in disabled) and ("crop_and_zoom" not in disabled)
+    calc_on = "calculator" not in disabled
+    if zoom_on and calc_on:
+        return SYSTEM_PROMPT_ZOOM_CALC
+    if zoom_on:
+        return SYSTEM_PROMPT_ZOOM_ONLY
+    if calc_on:
+        return SYSTEM_PROMPT_CALC
+    return SYSTEM_PROMPT_DIRECT
 
 _HERMES_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.IGNORECASE | re.DOTALL)
 
@@ -217,24 +246,27 @@ def main() -> None:
             "coord_space": "pixel",
             "crop_from_raw_image": True,
             "min_output_side": 224,
+            "bbox_pad_ratio": 0.08,
             "perturbation": "none",
             "valid_tool_reward": 0.0,
         }
     )
     zoom_tool.name = "zoom_in"
 
-    direct_sys = (
-        "You are an expert visual chart analyst. Answer the user's question accurately based on the chart image. "
-        "Always end your final response with `FINAL ANSWER: <answer>. TERMINATE`."
-    )
     use_hi = args.mode == "high_res_direct"
-    sys_prompt = SYSTEM_PROMPT_ZOOM_CALC if args.mode == "agent" else direct_sys
+    sys_prompt = select_system_prompt(args.mode, disabled)
+    for dis_name in disabled:
+        assert dis_name not in sys_prompt, f"Disabled tool {dis_name!r} leaked into system prompt!"
+        assert all(s.get("function", {}).get("name") != dis_name for s in tool_schemas), (
+            f"Disabled tool {dis_name!r} leaked into tool_schemas!"
+        )
 
     states: list[dict[str, Any]] = []
     for row in rows:
         im0 = _load_turn1_image(row, use_high_res=use_hi)
         q = str((row.get("extra_info") or {}).get("question", "")).strip()
-        suffix = "" if args.mode == "agent" else "\nEnd your response with `FINAL ANSWER: <answer>. TERMINATE`."
+        effective_agent = args.mode == "agent" and len(tool_schemas) > 0
+        suffix = "" if effective_agent else "\nEnd your response with `FINAL ANSWER: <answer>. TERMINATE`."
         states.append(
             {
                 "row": row,
@@ -248,18 +280,20 @@ def main() -> None:
                 "turns": 0,
                 "done": False,
                 "transcript": [],
+                "parsed_tool_calls": [],
             }
         )
 
     t0 = time.time()
-    max_turns = 1 if args.mode != "agent" else args.max_turns
+    effective_agent_mode = args.mode == "agent" and len(tool_schemas) > 0
+    max_turns = 1 if not effective_agent_mode else args.max_turns
 
     async def _run_turn_tools(active_indices: list[int], outputs_text: list[str], turn_idx: int) -> None:
         for idx, text in zip(active_indices, outputs_text, strict=True):
             st = states[idx]
             st["turns"] += 1
             st["transcript"].append(text)
-            if turn_idx >= max_turns - 1 or args.mode != "agent":
+            if turn_idx >= max_turns - 1 or not effective_agent_mode:
                 st["messages"].append({"role": "assistant", "content": text})
                 st["done"] = True
                 continue
@@ -275,11 +309,23 @@ def main() -> None:
                 st["agent_data"].extra_fields["vistool_total_calls"] = (
                     int(st["agent_data"].extra_fields.get("vistool_total_calls", 0)) + 1
                 )
+                st["parsed_tool_calls"].append(
+                    {
+                        "turn": turn_idx + 1,
+                        "name": tname,
+                        "arguments": targs,
+                        "bbox_2d": None,
+                        "expression": None,
+                        "valid": False,
+                        "error": perr,
+                        "tool_response": perr,
+                    }
+                )
                 st["messages"].append({"role": "assistant", "content": text})
                 st["messages"].append({"role": "tool", "content": perr})
                 continue
 
-            resp_text, resp_img, _ = await _exec_tool_call(
+            resp_text, resp_img, is_valid = await _exec_tool_call(
                 tool_name=tname,
                 tool_args=targs,
                 calc_tool=calc_tool,
@@ -287,6 +333,20 @@ def main() -> None:
                 row=st["row"],
                 agent_data=st["agent_data"],
                 disabled=disabled,
+            )
+            bbox_val = targs.get("bbox_2d") if isinstance(targs, dict) else None
+            expr_val = targs.get("expression") if isinstance(targs, dict) else None
+            st["parsed_tool_calls"].append(
+                {
+                    "turn": turn_idx + 1,
+                    "name": tname,
+                    "arguments": targs if isinstance(targs, (dict, list, str, int, float, bool)) or targs is None else str(targs),
+                    "bbox_2d": bbox_val,
+                    "expression": expr_val,
+                    "valid": bool(is_valid),
+                    "error": None if is_valid else resp_text[:300],
+                    "tool_response": resp_text[:300],
+                }
             )
             st["messages"].append({"role": "assistant", "content": text})
             if resp_img is not None:
@@ -345,9 +405,17 @@ def main() -> None:
         total_calls.append(sc["tool_total_calls"])
         vtoks.append(st["visual_tokens"])
         turns.append(st["turns"])
+        orig_sz_raw = extra.get("orig_size")
+        thumb_sz_raw = extra.get("thumb_size")
         per_sample.append(
             {
-                "id": extra.get("id", ""),
+                "id": str(extra.get("id", "")),
+                "chart_id": str(extra.get("chart_id", "")),
+                "source": str(extra.get("source", "")),
+                "question": str(extra.get("question", "")),
+                "ground_truth": str(gt),
+                "orig_size": [int(v) for v in orig_sz_raw] if (orig_sz_raw is not None and len(orig_sz_raw) == 2) else None,
+                "thumb_size": [int(v) for v in thumb_sz_raw] if (thumb_sz_raw is not None and len(thumb_sz_raw) == 2) else None,
                 "acc": sc["acc"],
                 "format_ok": sc["format_reward"],
                 "tool_total_calls": sc["tool_total_calls"],
@@ -356,6 +424,9 @@ def main() -> None:
                 "tool_names": sc["tool_names"],
                 "visual_tokens": st["visual_tokens"],
                 "turns": st["turns"],
+                "response_text": full_sol,
+                "turns_text": list(st["transcript"]),
+                "parsed_tool_calls": st["parsed_tool_calls"],
             }
         )
 
@@ -385,6 +456,7 @@ def main() -> None:
         "avg_visual_tokens": float(np.mean(vtoks)),
         "avg_turns": float(np.mean(turns)),
         "total_time_s": round(total_time, 2),
+        "throughput_s_per_sample": round(total_time / max(1, len(states)), 4),
         "avg_latency_s": round(total_time / max(1, len(states)), 4),
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False))

@@ -77,14 +77,51 @@ def _box_iou(box_a: tuple[int, int, int, int], box_b: tuple[int, int, int, int])
     return float(inter / union) if union > 0 else 0.0
 
 
-def _compute_zoomed_size(size: tuple[int, int], min_output_side: int) -> tuple[int, int]:
-    """Compute the upscaled ``(width, height)`` target size for ``crop_and_zoom``."""
+def _compute_zoomed_size(
+    size: tuple[int, int],
+    min_output_side: int,
+    max_size: Optional[tuple[int, int]] = None,
+) -> tuple[int, int]:
+    """Compute the upscaled ``(width, height)`` target size for ``crop_and_zoom``.
+
+    When ``max_size`` is provided (typically the source image dimensions), never
+    upscales either dimension beyond ``max_size`` so skinny aspect-ratio strips
+    cannot explode visual token counts beyond the full original image.
+    """
     width, height = size
     min_side = min(width, height)
     if min_output_side > 0 and 0 < min_side < min_output_side:
         scale = min_output_side / float(min_side)
-        return (max(28, int(round(width * scale))), max(28, int(round(height * scale))))
+        if max_size is not None and max_size[0] > 0 and max_size[1] > 0:
+            max_scale = min(max_size[0] / float(width), max_size[1] / float(height))
+            scale = min(scale, max(1.0, max_scale))
+        if scale > 1.0:
+            out_w = max(28, int(round(width * scale)))
+            out_h = max(28, int(round(height * scale)))
+            if max_size is not None and max_size[0] > 0 and max_size[1] > 0:
+                out_w = min(out_w, max_size[0])
+                out_h = min(out_h, max_size[1])
+            return (out_w, out_h)
     return (width, height)
+
+
+def _pad_crop_bbox(
+    box: tuple[int, int, int, int],
+    image_size: tuple[int, int],
+    *,
+    pad_ratio: float = 0.0,
+    min_pad_px: int = 8,
+) -> tuple[int, int, int, int]:
+    """Expand a validated pixel bbox by a lightweight contextual margin clamped to image bounds."""
+    if pad_ratio <= 0.0:
+        return box
+    x1, y1, x2, y2 = box
+    w, h = image_size
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+    px = max(min_pad_px, int(round(bw * pad_ratio)))
+    py = max(min_pad_px, int(round(bh * pad_ratio)))
+    return (max(0, x1 - px), max(0, y1 - py), min(w, x2 + px), min(h, y2 + py))
 
 
 def _render_chart_focus(
@@ -418,6 +455,7 @@ def apply_crop_and_zoom(
     *,
     coord_space: str = "pixel",
     min_output_side: int = 224,
+    bbox_pad_ratio: float = 0.0,
     perturbation: str = "none",
     rng: Optional[random.Random] = None,
     diagnostics_out: Optional[dict[str, Any]] = None,
@@ -457,8 +495,13 @@ def apply_crop_and_zoom(
     if orig_area > 0 and (crop_area / orig_area) >= 0.98:
         return None, False, f"Crop box {orig_box} covers nearly the entire image (no-op rejected)."
 
-    expected_size = _compute_zoomed_size((orig_box[2] - orig_box[0], orig_box[3] - orig_box[1]), min_output_side)
-    canonical_msg = f"Cropped and zoomed region {orig_box} -> size {expected_size}."
+    padded_box = _pad_crop_bbox(orig_box, base_rgb.size, pad_ratio=bbox_pad_ratio)
+    expected_size = _compute_zoomed_size(
+        (padded_box[2] - padded_box[0], padded_box[3] - padded_box[1]),
+        min_output_side,
+        max_size=base_rgb.size,
+    )
+    canonical_msg = f"Cropped and zoomed region {padded_box} -> size {expected_size}."
 
     if perturbation == "raw_copy":
         if diagnostics_out is not None:
@@ -471,14 +514,14 @@ def apply_crop_and_zoom(
             )
         return base_rgb.copy(), True, canonical_msg
 
-    active_box = orig_box
+    active_box = padded_box
     degenerate = False
     random_box_iou: Optional[float] = None
 
     if perturbation == "random_box":
         w, h = base_rgb.size
-        crop_w = max(min(28, w), orig_box[2] - orig_box[0])
-        crop_h = max(min(28, h), orig_box[3] - orig_box[1])
+        crop_w = max(min(28, w), padded_box[2] - padded_box[0])
+        crop_h = max(min(28, h), padded_box[3] - padded_box[1])
         max_x = max(0, w - crop_w)
         max_y = max(0, h - crop_h)
 
@@ -486,16 +529,16 @@ def apply_crop_and_zoom(
             chooser = rng
         else:
             thumb = base_rgb.resize((16, 16), resample=Image.Resampling.BILINEAR).tobytes()
-            seed_payload = f"crop_and_zoom|{w}x{h}|{orig_box}|".encode() + thumb
+            seed_payload = f"crop_and_zoom|{w}x{h}|{padded_box}|".encode() + thumb
             chooser = _derive_deterministic_rng(seed_payload)
 
-        best_box = orig_box
+        best_box = padded_box
         best_iou = 2.0
         for _ in range(RANDOM_BOX_MAX_CANDIDATES):
             rx1 = chooser.randint(0, max_x)
             ry1 = chooser.randint(0, max_y)
             cand_box = (rx1, ry1, min(w, rx1 + crop_w), min(h, ry1 + crop_h))
-            cand_iou = _box_iou(cand_box, orig_box)
+            cand_iou = _box_iou(cand_box, padded_box)
             if cand_iou < best_iou:
                 best_iou = cand_iou
                 best_box = cand_box
@@ -507,7 +550,7 @@ def apply_crop_and_zoom(
             chooser.shuffle(corners)
             for cx, cy in corners:
                 cand_box = (cx, cy, min(w, cx + crop_w), min(h, cy + crop_h))
-                cand_iou = _box_iou(cand_box, orig_box)
+                cand_iou = _box_iou(cand_box, padded_box)
                 if cand_iou < best_iou:
                     best_iou = cand_iou
                     best_box = cand_box
@@ -517,7 +560,7 @@ def apply_crop_and_zoom(
         degenerate = random_box_iou > RANDOM_BOX_DEGENERATE_IOU_THRESHOLD
 
     cropped = base_rgb.crop(active_box)
-    target_size = _compute_zoomed_size(cropped.size, min_output_side)
+    target_size = _compute_zoomed_size(cropped.size, min_output_side, max_size=base_rgb.size)
     if target_size != cropped.size:
         cropped = cropped.resize(target_size, resample=Image.Resampling.BICUBIC)
 
@@ -759,6 +802,7 @@ class ImageCropZoomTool(BaseTool):
             tool_schema = self._default_schema(coord_space=self.coord_space)
         super().__init__(config, tool_schema)
         self.min_output_side: int = int(config.get("min_output_side", 224))
+        self.bbox_pad_ratio: float = float(config.get("bbox_pad_ratio", 0.0))
         self.crop_from_raw_image: bool = bool(config.get("crop_from_raw_image", False))
         self.perturbation: str = str(config.get("perturbation", "none"))
         self.valid_tool_reward: float = float(config.get("valid_tool_reward", 0.0))
@@ -873,6 +917,7 @@ class ImageCropZoomTool(BaseTool):
             effective_bbox,
             coord_space=self.coord_space,
             min_output_side=self.min_output_side,
+            bbox_pad_ratio=self.bbox_pad_ratio,
             perturbation=self.perturbation,
             diagnostics_out=diag,
         )

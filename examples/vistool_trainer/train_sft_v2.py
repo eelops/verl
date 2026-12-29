@@ -45,6 +45,7 @@ from examples.data_preprocess.chartqa_v2_multiturn_w_tool import (
     SYSTEM_PROMPT_ZOOM_CALC,
     downsample_image_bytes,
 )
+from examples.vistool_trainer.eval_v2_benchmark import SYSTEM_PROMPT_DIRECT
 from verl.experimental.agent_loop.tools.chart_vision_tool import apply_crop_and_zoom
 
 
@@ -166,32 +167,117 @@ def build_mixed_sft_examples(
     *,
     synthetic_sft_jsonl: Optional[Path],
     chartqa_train_parquet: Optional[Path],
-    max_synthetic: int = 1000,
-    max_chartqa_direct: int = 350,
-    max_chartqa_zoom: int = 250,
+    chartqa_calc_sft_jsonl: Optional[Path] = None,
+    max_synthetic: int = 650,
+    max_chartqa_direct: int = 140,
+    max_chartqa_zoom: int = 260,
+    max_chartqa_zoom_calc: int = 180,
+    max_chartqa_calc: int = 70,
     thumb_scale: float = 0.35,
+    direct_highres: bool = False,
     seed: int = 42,
 ) -> list[SFTExample]:
-    """Assemble a balanced multi-turn SFT corpus from synthetic trajectories and ChartQA train rows."""
+    """Assemble a balanced multi-turn SFT corpus (or matched High-Res Direct baseline) from synthetic + ChartQA train."""
     rng = random.Random(seed)
     examples: list[SFTExample] = []
+    used_chartqa_ids: set[str] = set()
+
+    def _to_direct_highres_messages(question: str, answer_text: str) -> list[dict[str, Any]]:
+        return _normalize_messages_for_template(
+            [
+                {"role": "system", "content": SYSTEM_PROMPT_DIRECT},
+                {"role": "user", "content": f"<image>\nQuestion: {question}"},
+                {"role": "assistant", "content": f"FINAL ANSWER: {answer_text}. TERMINATE"},
+            ]
+        )
+
+    def _extract_qa_from_messages(msgs: list[dict[str, Any]]) -> tuple[str, str]:
+        q_text = ""
+        a_text = ""
+        for m in msgs:
+            if m.get("role") == "user" and not q_text:
+                c = m.get("content", "")
+                if isinstance(c, str):
+                    q_text = c.replace("<image>", "").strip()
+                elif isinstance(c, list):
+                    q_text = " ".join(p.get("text", "") for p in c if isinstance(p, dict)).strip()
+                if q_text.lower().startswith("question:"):
+                    q_text = q_text[len("question:") :].strip()
+            if m.get("role") == "assistant" and isinstance(m.get("content"), str) and "FINAL ANSWER:" in m["content"]:
+                tail = m["content"].split("FINAL ANSWER:", 1)[1].strip()
+                if tail.upper().endswith("TERMINATE"):
+                    tail = tail[: -len("TERMINATE")].strip()
+                a_text = tail.rstrip(".").strip()
+        return q_text, a_text
 
     if synthetic_sft_jsonl and synthetic_sft_jsonl.is_file():
         raw_lines = [json.loads(line) for line in synthetic_sft_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
         rng.shuffle(raw_lines)
         for rec in raw_lines[:max_synthetic]:
             ttype = rec.get("traj_type", "direct")
-            crop_box = rec.get("target_bbox") if ttype in ("zoom", "zoom_calc") else None
+            if direct_highres:
+                q_t, a_t = _extract_qa_from_messages(rec["messages"])
+                msgs = _to_direct_highres_messages(q_t, a_t)
+                crop_box = None
+                out_type = "highres_direct"
+            else:
+                msgs = _normalize_messages_for_template(rec["messages"])
+                crop_box = rec.get("target_bbox") if ttype in ("zoom", "zoom_calc") else None
+                out_type = ttype
             examples.append(
                 SFTExample(
-                    messages=_normalize_messages_for_template(rec["messages"]),
+                    messages=msgs,
                     raw_image_path=str(rec["raw_image_path"]),
-                    thumb_scale=thumb_scale,
+                    thumb_scale=1.0 if direct_highres else thumb_scale,
                     crop_bbox_orig=[int(v) for v in crop_box] if crop_box else None,
-                    traj_type=ttype,
+                    traj_type=out_type,
                     source="synthetic",
                 )
             )
+
+    if chartqa_calc_sft_jsonl and chartqa_calc_sft_jsonl.is_file():
+        calc_lines = [
+            json.loads(line) for line in chartqa_calc_sft_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+        rng.shuffle(calc_lines)
+        n_zc = 0
+        n_c = 0
+        for rec in calc_lines:
+            ttype = str(rec.get("traj_type", "calc"))
+            if ttype == "zoom_calc" and n_zc >= max_chartqa_zoom_calc:
+                continue
+            if ttype == "calc" and n_c >= max_chartqa_calc:
+                continue
+            if ttype not in ("zoom_calc", "calc"):
+                continue
+            raw_p = str(rec.get("raw_image_path", ""))
+            if not raw_p or not os.path.isfile(raw_p):
+                continue
+            if rec.get("id"):
+                used_chartqa_ids.add(str(rec["id"]))
+            if direct_highres:
+                q_t, a_t = _extract_qa_from_messages(rec["messages"])
+                msgs = _to_direct_highres_messages(q_t, a_t)
+                crop_box = None
+                out_type = "highres_direct"
+            else:
+                msgs = _normalize_messages_for_template(rec["messages"])
+                crop_box = rec.get("target_bbox") if ttype == "zoom_calc" else None
+                out_type = ttype
+            examples.append(
+                SFTExample(
+                    messages=msgs,
+                    raw_image_path=raw_p,
+                    thumb_scale=1.0 if direct_highres else thumb_scale,
+                    crop_bbox_orig=[int(v) for v in crop_box] if crop_box else None,
+                    traj_type=out_type,
+                    source="chartqa",
+                )
+            )
+            if ttype == "zoom_calc":
+                n_zc += 1
+            else:
+                n_c += 1
 
     if chartqa_train_parquet and chartqa_train_parquet.is_file():
         import pandas as pd
@@ -206,6 +292,9 @@ def build_mixed_sft_examples(
                 break
             row = df.iloc[idx]
             extra = row["extra_info"]
+            rid = str(extra.get("id", ""))
+            if rid and rid in used_chartqa_ids:
+                continue
             orig_path = str(extra.get("orig_image_path", "") or "").strip()
             if not orig_path or not os.path.isfile(orig_path):
                 continue
@@ -219,60 +308,72 @@ def build_mixed_sft_examples(
 
             oracle_box = _resolve_chartqa_oracle_box(extra, orig_size)
             if oracle_box is not None and n_zoom < max_chartqa_zoom:
-                thumb_box = _scale_box_px(oracle_box, orig_size, thumb_size)
-                msgs = _normalize_messages_for_template(
-                    [
-                        {"role": "system", "content": SYSTEM_PROMPT_ZOOM_CALC},
-                        {"role": "user", "content": f"<image>\nQuestion: {question}"},
-                        {
-                            "role": "assistant",
-                            "content": "Let me zoom in on the relevant region of the chart to read the exact value.",
-                            "tool_calls": [
-                                {
-                                    "type": "function",
-                                    "function": {
-                                        "name": "zoom_in",
-                                        "arguments": {"bbox_2d": thumb_box, "label": "target_region"},
-                                    },
-                                }
-                            ],
-                        },
-                        {
-                            "role": "tool",
-                            "content": [
-                                {"type": "image"},
-                                {"type": "text", "text": f"Cropped high-resolution region {oracle_box}."},
-                            ],
-                        },
-                        {"role": "assistant", "content": f"FINAL ANSWER: {ans_display}. TERMINATE"},
-                    ]
-                )
+                if direct_highres:
+                    msgs = _to_direct_highres_messages(question, ans_display)
+                    crop_box = None
+                    out_type = "highres_direct"
+                else:
+                    thumb_box = _scale_box_px(oracle_box, orig_size, thumb_size)
+                    msgs = _normalize_messages_for_template(
+                        [
+                            {"role": "system", "content": SYSTEM_PROMPT_ZOOM_CALC},
+                            {"role": "user", "content": f"<image>\nQuestion: {question}"},
+                            {
+                                "role": "assistant",
+                                "content": "Let me zoom in on the relevant region of the chart to read the exact value.",
+                                "tool_calls": [
+                                    {
+                                        "type": "function",
+                                        "function": {
+                                            "name": "zoom_in",
+                                            "arguments": {"bbox_2d": thumb_box, "label": "target_region"},
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "role": "tool",
+                                "content": [
+                                    {"type": "image"},
+                                    {"type": "text", "text": f"Cropped high-resolution region {oracle_box}."},
+                                ],
+                            },
+                            {"role": "assistant", "content": f"FINAL ANSWER: {ans_display}. TERMINATE"},
+                        ]
+                    )
+                    crop_box = oracle_box
+                    out_type = "zoom"
                 examples.append(
                     SFTExample(
                         messages=msgs,
                         raw_image_path=orig_path,
-                        thumb_scale=thumb_scale,
-                        crop_bbox_orig=oracle_box,
-                        traj_type="zoom",
+                        thumb_scale=1.0 if direct_highres else thumb_scale,
+                        crop_bbox_orig=crop_box,
+                        traj_type=out_type,
                         source="chartqa",
                     )
                 )
                 n_zoom += 1
             elif n_direct < max_chartqa_direct:
-                msgs = _normalize_messages_for_template(
-                    [
-                        {"role": "system", "content": SYSTEM_PROMPT_ZOOM_CALC},
-                        {"role": "user", "content": f"<image>\nQuestion: {question}"},
-                        {"role": "assistant", "content": f"FINAL ANSWER: {ans_display}. TERMINATE"},
-                    ]
-                )
+                if direct_highres:
+                    msgs = _to_direct_highres_messages(question, ans_display)
+                    out_type = "highres_direct"
+                else:
+                    msgs = _normalize_messages_for_template(
+                        [
+                            {"role": "system", "content": SYSTEM_PROMPT_ZOOM_CALC},
+                            {"role": "user", "content": f"<image>\nQuestion: {question}"},
+                            {"role": "assistant", "content": f"FINAL ANSWER: {ans_display}. TERMINATE"},
+                        ]
+                    )
+                    out_type = "direct"
                 examples.append(
                     SFTExample(
                         messages=msgs,
                         raw_image_path=orig_path,
-                        thumb_scale=thumb_scale,
+                        thumb_scale=1.0 if direct_highres else thumb_scale,
                         crop_bbox_orig=None,
-                        traj_type="direct",
+                        traj_type=out_type,
                         source="chartqa",
                     )
                 )
@@ -294,7 +395,9 @@ def materialize_example_images(ex: SFTExample) -> list[Image.Image]:
 
     imgs = [thumb_rgb]
     if ex.crop_bbox_orig is not None:
-        cropped, ok, _ = apply_crop_and_zoom(hi_rgb, ex.crop_bbox_orig, coord_space="pixel", min_output_side=224)
+        cropped, ok, _ = apply_crop_and_zoom(
+            hi_rgb, ex.crop_bbox_orig, coord_space="pixel", min_output_side=224, bbox_pad_ratio=0.08
+        )
         if not ok or cropped is None:
             # Fallback safe center crop so multimodal placeholder count always matches 2 images.
             w, h = hi_rgb.size
@@ -313,19 +416,31 @@ def main() -> None:
     parser.add_argument("--output-dir", required=True, help="Merged HF checkpoint directory.")
     parser.add_argument("--synthetic-sft-jsonl", default="")
     parser.add_argument("--chartqa-train-parquet", default="")
+    parser.add_argument("--chartqa-calc-sft-jsonl", default="", help="Verified ChartQA zoom_calc & calc JSONL.")
     parser.add_argument("--tool-config-path", default="examples/vistool_trainer/configs/chart_v2_tools.yaml")
     parser.add_argument("--chat-template-path", default="examples/vistool_trainer/configs/qwen_vl_tool_chat_template.jinja2")
-    parser.add_argument("--max-synthetic", type=int, default=1000)
-    parser.add_argument("--max-chartqa-direct", type=int, default=350)
-    parser.add_argument("--max-chartqa-zoom", type=int, default=250)
+    parser.add_argument("--max-synthetic", type=int, default=650)
+    parser.add_argument("--max-chartqa-direct", type=int, default=140)
+    parser.add_argument("--max-chartqa-zoom", type=int, default=260)
+    parser.add_argument("--max-chartqa-zoom-calc", type=int, default=180)
+    parser.add_argument("--max-chartqa-calc", type=int, default=70)
     parser.add_argument("--thumb-scale", type=float, default=0.35)
-    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--direct-highres", action="store_true", help="Train matched High-Res Direct baseline (no tools).")
+    parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--lr", type=float, default=9e-5)
     parser.add_argument("--lora-r", type=int, default=32)
     parser.add_argument("--lora-alpha", type=int, default=64)
-    parser.add_argument("--max-seq-len", type=int, default=3072)
-    parser.add_argument("--max-steps", type=int, default=0, help="Optional hard cap for smoke tests (0 = full epochs).")
+    parser.add_argument("--max-seq-len", type=int, default=3584)
+    parser.add_argument("--max-steps", type=int, default=0, help="Optional hard cap for smoke/early stop (0 = full epochs).")
+    parser.add_argument(
+        "--early-stop-loss",
+        type=float,
+        default=0.0,
+        help="Optional rolling-window loss threshold for gentle early stopping (e.g. 0.20; 0 disables).",
+    )
+    parser.add_argument("--early-stop-window", type=int, default=10)
+    parser.add_argument("--min-steps", type=int, default=80, help="Minimum optimizer steps before early-stop can fire.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--metrics-json", default="")
     args = parser.parse_args()
@@ -337,10 +452,14 @@ def main() -> None:
     examples = build_mixed_sft_examples(
         synthetic_sft_jsonl=Path(args.synthetic_sft_jsonl) if args.synthetic_sft_jsonl else None,
         chartqa_train_parquet=Path(args.chartqa_train_parquet) if args.chartqa_train_parquet else None,
+        chartqa_calc_sft_jsonl=Path(args.chartqa_calc_sft_jsonl) if args.chartqa_calc_sft_jsonl else None,
         max_synthetic=args.max_synthetic,
         max_chartqa_direct=args.max_chartqa_direct,
         max_chartqa_zoom=args.max_chartqa_zoom,
+        max_chartqa_zoom_calc=args.max_chartqa_zoom_calc,
+        max_chartqa_calc=args.max_chartqa_calc,
         thumb_scale=args.thumb_scale,
+        direct_highres=args.direct_highres,
         seed=args.seed,
     )
     assert examples, "No SFT examples constructed!"
@@ -350,7 +469,7 @@ def main() -> None:
         counts[k] = counts.get(k, 0) + 1
     print(f"[SFT Data] total={len(examples)} breakdown={json.dumps(counts, sort_keys=True)}", flush=True)
 
-    tool_schemas = _load_tool_schemas(Path(args.tool_config_path))
+    tool_schemas = [] if args.direct_highres else _load_tool_schemas(Path(args.tool_config_path))
     chat_template = Path(args.chat_template_path).read_text(encoding="utf-8")
 
     processor = AutoProcessor.from_pretrained(args.model_path)
@@ -418,6 +537,7 @@ def main() -> None:
     loss_history: list[dict[str, float]] = []
     skipped_overlong = 0
     verified_tool_image = False
+    early_stopped = False
     t0 = time.time()
 
     for epoch in range(args.epochs):
@@ -426,7 +546,7 @@ def main() -> None:
         with ThreadPoolExecutor(max_workers=2) as img_pool:
             prefetched = img_pool.submit(materialize_example_images, examples[order[0]]) if order else None
             for pos, idx in enumerate(order):
-                if args.max_steps > 0 and opt_step >= args.max_steps:
+                if (args.max_steps > 0 and opt_step >= args.max_steps) or early_stopped:
                     break
                 ex = examples[idx]
                 imgs = prefetched.result() if prefetched is not None else materialize_example_images(ex)
@@ -436,11 +556,11 @@ def main() -> None:
                     prefetched = None
                 rendered = processor.apply_chat_template(
                     ex.messages,
-                    tools=tool_schemas,
+                    tools=tool_schemas if tool_schemas else None,
                     tokenize=False,
                     add_generation_prompt=False,
                 )
-                if ex.traj_type != "direct" and not verified_tool_image:
+                if (not args.direct_highres) and ex.traj_type != "direct" and not verified_tool_image:
                     assert "<tools>" in rendered and "<tool_call>" in rendered and "<tool_response>" in rendered, (
                         f"Chat template failed to render tool tags for traj={ex.traj_type}! "
                         f"has_tools={'<tools>' in rendered}, has_call={'<tool_call>' in rendered}, "
@@ -502,11 +622,27 @@ def main() -> None:
                         )
                     accum_count = 0
                     accum_loss = 0.0
+                    if (
+                        args.early_stop_loss > 0.0
+                        and opt_step >= args.min_steps
+                        and len(loss_history) >= args.early_stop_window
+                    ):
+                        rolling = float(
+                            np.mean([h["loss"] for h in loss_history[-args.early_stop_window :]])
+                        )
+                        if rolling <= args.early_stop_loss:
+                            print(
+                                f"[SFT Early Stop] step={opt_step} rolling_{args.early_stop_window}_loss="
+                                f"{rolling:.4f} <= {args.early_stop_loss:.4f}; stopping gently to preserve RL entropy.",
+                                flush=True,
+                            )
+                            early_stopped = True
+                            break
 
-        if args.max_steps > 0 and opt_step >= args.max_steps:
+        if (args.max_steps > 0 and opt_step >= args.max_steps) or early_stopped:
             break
 
-    if accum_count > 0 and (args.max_steps == 0 or opt_step < args.max_steps):
+    if accum_count > 0 and (args.max_steps == 0 or opt_step < args.max_steps) and not early_stopped:
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
@@ -522,9 +658,13 @@ def main() -> None:
     summary = {
         "model_path": args.model_path,
         "output_dir": str(out_dir),
+        "direct_highres": bool(args.direct_highres),
+        "lr": float(args.lr),
         "num_examples": len(examples),
         "breakdown": counts,
         "opt_steps": opt_step,
+        "early_stopped": bool(early_stopped),
+        "early_stop_loss": float(args.early_stop_loss),
         "skipped_overlong": skipped_overlong,
         "verified_tool_image": verified_tool_image,
         "elapsed_s": round(time.time() - t0, 1),

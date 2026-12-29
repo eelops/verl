@@ -137,19 +137,30 @@ class TestChartVisionToolOnCPU(unittest.IsolatedAsyncioTestCase):
     def test_annotation_free_crop_and_zoom_and_guardrails(self):
         """crop_and_zoom must support pixel (Qwen2.5-VL default) and norm_1000 (Qwen3-VL) and reject bad boxes."""
         chart = _make_synthetic_bar_chart()
-        # 1. Default pixel mode (Qwen2.5-VL): crop the Ferrari row strip directly in pixel space.
+        # 1. Default pixel mode (Qwen2.5-VL): skinny bar strip must NOT upscale beyond original image size.
         cropped_px, valid_px, msg_px = apply_crop_and_zoom(chart, [5, 38, 795, 72], min_output_side=224)
         self.assertTrue(valid_px, msg_px)
         self.assertIsNotNone(cropped_px)
-        self.assertGreaterEqual(min(cropped_px.size), 224)
+        self.assertLessEqual(cropped_px.size[0], chart.size[0])
+        self.assertLessEqual(cropped_px.size[1], chart.size[1])
 
-        # 2. norm_1000 mode (Qwen3-VL): crop roughly the same strip in [0, 1000] relative coordinates.
+        # 1b. Small compact crop (< 224 on both sides) upscales to >= 224 while staying within original bounds.
+        cropped_small, valid_small, msg_small = apply_crop_and_zoom(chart, [50, 50, 170, 150], min_output_side=224)
+        self.assertTrue(valid_small, msg_small)
+        self.assertIsNotNone(cropped_small)
+        self.assertGreaterEqual(min(cropped_small.size), 224)
+        self.assertLessEqual(cropped_small.size[0], chart.size[0])
+        self.assertLessEqual(cropped_small.size[1], chart.size[1])
+
+        # 2. norm_1000 mode (Qwen3-VL): compact region in [0, 1000] relative coordinates.
         cropped_norm, valid_norm, msg_norm = apply_crop_and_zoom(
-            chart, [0, 50, 1000, 120], coord_space="norm_1000", min_output_side=224
+            chart, [100, 100, 300, 260], coord_space="norm_1000", min_output_side=224
         )
         self.assertTrue(valid_norm, msg_norm)
         self.assertIsNotNone(cropped_norm)
         self.assertGreaterEqual(min(cropped_norm.size), 224)
+        self.assertLessEqual(cropped_norm.size[0], chart.size[0])
+        self.assertLessEqual(cropped_norm.size[1], chart.size[1])
 
         # 3. Full-frame crop (>= 98% area) must be rejected as a no-op.
         noop_crop, noop_valid, _ = apply_crop_and_zoom(chart, [0, 0, 800, 660], coord_space="pixel")
