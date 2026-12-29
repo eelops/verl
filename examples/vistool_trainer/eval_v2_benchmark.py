@@ -32,6 +32,8 @@ import asyncio
 import io
 import json
 import os
+
+os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
 import re
 import time
 from dataclasses import dataclass, field

@@ -33,6 +33,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+
+os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
 import random
 import re
 import sys
