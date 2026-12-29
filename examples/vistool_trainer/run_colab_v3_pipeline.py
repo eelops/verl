@@ -380,7 +380,7 @@ def stage_rl_v3(
     merge_hf_name: str,
     steps: int = 80,
     save_freq: int = 20,
-    actor_lr: float = 6e-5,
+    actor_lr: float = 1e-4,
     rollout_n: int = 8,
     train_batch_size: int = 16,
     seed: int = 42,
@@ -636,7 +636,7 @@ def main() -> None:
     parser.add_argument("--pass-k", type=int, default=8)
     parser.add_argument("--rl-steps", type=int, default=80)
     parser.add_argument("--rl-save-freq", type=int, default=20)
-    parser.add_argument("--rl-lr", type=float, default=6e-5)
+    parser.add_argument("--rl-lr", type=float, default=1e-4)
     parser.add_argument("--rl-rollout-n", type=int, default=8)
     parser.add_argument("--rl-batch-size", type=int, default=16)
     parser.add_argument("--seed", type=int, default=42)
