@@ -103,9 +103,12 @@ def _backup_v3(src: Path, rel_name: str) -> None:
         print(f"[Drive v3] Synced {src} -> {dst}", flush=True)
 
 
-def _restore_v3(dst: Path, rel_name: str, *, is_hf_dir: bool = True) -> bool:
+def _restore_v3(dst: Path, rel_name: str, *, is_hf_dir: bool = True, is_fsdp_dir: bool = False) -> bool:
     if is_hf_dir:
         if _has_complete_hf_weights(dst):
+            return True
+    elif is_fsdp_dir:
+        if (dst / "latest_checkpointed_iteration.txt").is_file():
             return True
     elif dst.is_file():
         return True
@@ -117,7 +120,13 @@ def _restore_v3(dst: Path, rel_name: str, *, is_hf_dir: bool = True) -> bool:
             shutil.rmtree(dst)
         shutil.copytree(mounted_src, dst)
         return True
-    if not is_hf_dir and mounted_src.is_file():
+    if is_fsdp_dir and (mounted_src / "latest_checkpointed_iteration.txt").is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(mounted_src, dst)
+        return True
+    if not is_hf_dir and not is_fsdp_dir and mounted_src.is_file():
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(mounted_src, dst)
         return True
@@ -140,6 +149,11 @@ def _restore_v3(dst: Path, rel_name: str, *, is_hf_dir: bool = True) -> bool:
             )
             if is_hf_dir:
                 if _has_complete_hf_weights(dst) and (dst / "_UPLOAD_COMPLETE.json").is_file():
+                    return True
+                shutil.rmtree(dst, ignore_errors=True)
+                return False
+            if is_fsdp_dir:
+                if (dst / "latest_checkpointed_iteration.txt").is_file() and (dst / "_UPLOAD_COMPLETE.json").is_file():
                     return True
                 shutil.rmtree(dst, ignore_errors=True)
                 return False
@@ -406,6 +420,10 @@ def stage_rl_v3(
             PARAM_OFFLOAD="False",
             OPTIM_OFFLOAD="True",
             AGENT_NUM_WORKERS=6,
+            REWARD_NUM_WORKERS=4,
+            TQ_NUM_STORAGE_UNITS=4,
+            DATALOADER_NUM_WORKERS=4,
+            LOG_PROB_MICRO_BSZ=4,
             RAY_OBJ_STORE_BYTES=12884901888,
         ),
         "A100_40G": dict(
@@ -417,17 +435,25 @@ def stage_rl_v3(
             PARAM_OFFLOAD="True",
             OPTIM_OFFLOAD="True",
             AGENT_NUM_WORKERS=4,
+            REWARD_NUM_WORKERS=4,
+            TQ_NUM_STORAGE_UNITS=4,
+            DATALOADER_NUM_WORKERS=4,
+            LOG_PROB_MICRO_BSZ=2,
             RAY_OBJ_STORE_BYTES=8589934592,
         ),
         "L4_24G": dict(
             MAX_MODEL_LEN=4096,
-            MAX_NUM_SEQS=32,
-            MAX_NUM_BATCHED_TOKENS=4096,
+            MAX_NUM_SEQS=64,
+            MAX_NUM_BATCHED_TOKENS=6144,
             ENFORCE_EAGER="True",
             ROLLOUT_GPU_MEM_UTIL=0.62,
             PARAM_OFFLOAD="True",
             OPTIM_OFFLOAD="True",
             AGENT_NUM_WORKERS=2,
+            REWARD_NUM_WORKERS=2,
+            TQ_NUM_STORAGE_UNITS=2,
+            DATALOADER_NUM_WORKERS=2,
+            LOG_PROB_MICRO_BSZ=2,
             RAY_OBJ_STORE_BYTES=4294967296,
         ),
     }[tier]
@@ -436,6 +462,8 @@ def stage_rl_v3(
     chat_tpl = REPO_DIR / "examples/vistool_trainer/configs/qwen_vl_tool_chat_template.jinja2"
     use_rm_pad = "True" if has_flash_attn else "False"
     ckpt_dir = OUT_ROOT_V3 / f"ckpt_{exp_tag}"
+    if not (ckpt_dir / "latest_checkpointed_iteration.txt").is_file():
+        _restore_v3(ckpt_dir, f"fsdp_ckpts/{exp_tag}", is_hf_dir=False, is_fsdp_dir=True)
 
     env = os.environ.copy()
     env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
@@ -482,6 +510,9 @@ def stage_rl_v3(
         f"actor_rollout_ref.rollout.max_num_batched_tokens={tier_cfg['MAX_NUM_BATCHED_TOKENS']}",
         f"actor_rollout_ref.rollout.enforce_eager={tier_cfg['ENFORCE_EAGER']}",
         f"actor_rollout_ref.rollout.agent.num_workers={tier_cfg['AGENT_NUM_WORKERS']}",
+        f"reward.num_workers={tier_cfg['REWARD_NUM_WORKERS']}",
+        f"transfer_queue.backend.SimpleStorage.num_data_storage_units={tier_cfg['TQ_NUM_STORAGE_UNITS']}",
+        f"data.dataloader_num_workers={tier_cfg['DATALOADER_NUM_WORKERS']}",
         "data.filter_overlong_prompts_workers=8",
         f"trainer.total_training_steps={steps}",
         "trainer.val_before_train=False",
@@ -501,7 +532,7 @@ def stage_rl_v3(
         "actor_rollout_ref.actor.use_dynamic_bsz=False",
         "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1",
         "actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=False",
-        "actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1",
+        f"actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu={tier_cfg['LOG_PROB_MICRO_BSZ']}",
         f"+ray_kwargs.ray_init.object_store_memory={int(tier_cfg['RAY_OBJ_STORE_BYTES'])}",
     ]
     if not has_flash_attn:
@@ -635,7 +666,7 @@ def main() -> None:
     parser.add_argument("--sft-min-steps", type=int, default=80)
     parser.add_argument("--pass-k", type=int, default=8)
     parser.add_argument("--rl-steps", type=int, default=80)
-    parser.add_argument("--rl-save-freq", type=int, default=20)
+    parser.add_argument("--rl-save-freq", type=int, default=10)
     parser.add_argument("--rl-lr", type=float, default=1e-4)
     parser.add_argument("--rl-rollout-n", type=int, default=8)
     parser.add_argument("--rl-batch-size", type=int, default=16)
