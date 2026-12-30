@@ -20,7 +20,8 @@
    - Filtered `2,600` candidates using `g1_sft_v3`, strictly keeping **`0 < Pass@8 < 1`**: **`1,755` kept (`67.5%`)** — ChartQA `1,600 → 1,049 (65.6%)`, Synthetic `1,000 → 706 (70.6%)` (`passk_filter_report.json`).
 4. **RL v3 Training (`rl_dapo_v3`, `seed=42`, stopped at Step 30)**:
    - Config: `LoRA r=32`, `lr=1e-4`, `rollout_n=8`, `train_batch_size=16`, `ppo_mini_batch_size=8`, `max_assistant_turns=3`, `save_freq=10` (`rl_dapo_v3_s42_30step_curve.json`).
-   - Stability: Smooth gradients throughout (`actor/grad_norm` `0.127–0.262`, `actor/entropy` `0.257 → ~0.10–0.12`, `filtered_acc` rising from `29.7%` at step 1 to `67.2%–76.6%` peaks, `evicted_samples` growing from `2–5` to `35–84` as prompts became 8/8 solved).
+   - Stability: Smooth gradients throughout (`actor/grad_norm` `0.127–0.262`, `actor/entropy` `0.257 → ~0.10–0.12`, `filtered_acc` rising from `29.7%` at step 1 to `67.2%–76.6%` peaks, `evicted_samples` growing from `2–6` to `35–84` as prompts became 8/8 solved).
+   - **Curve coverage caveat**: `rl_dapo_v3_s42_30step_curve.json` records **steps 1–28 only**. The run did stop at step 30 and `global_step_30` was checkpointed and is what the evaluations below use, but the per-step metrics for steps 29–30 were not written out before the trainer was terminated (the Colab runtime has since been released, so they cannot be backfilled).
 
 ---
 
@@ -39,11 +40,13 @@
 
 ### Table 2: Paired Significance Tests (`N=500`, 5,000-resample Bootstrap)
 
+> Bootstrap CI endpoints are reproducible to `±0.2 pp` depending on RNG seed; the canonical values are those printed by `verify_v3_results.py` (fixed `seed=0`). Note `chartqa_test`'s 500 questions come from only **250 charts**, so the chart-clustered CI is the conservative one.
+
 | Dataset | Comparison | Δ Acc | Sample 95% CI | Chart-Clustered 95% CI | McNemar (`b01` vs `b10`) | Exact Two-Sided `p` |
 |---|---|---:|---|---|---|---:|
 | `chartqa_test` | `G2 DAPO v3 (30st)` vs `G1 SFT v3` | **+26.40 pp** | `[+22.00, +31.00] pp` | `[+21.80, +31.00] pp` | `149` vs `17` | **`1.60e-27`** |
 | `chartqa_test` | `G2 DAPO v3 (30st)` vs `G1 HighRes Direct` | -5.40 pp | `[-9.40, -1.40] pp` | `[-9.40, -1.60] pp` | `38` vs `65` | `1.01e-02` |
-| `synthetic_test` | `G2 DAPO v3 (30st)` vs `G1 SFT v3` | **+35.60 pp** | `[+31.00, +40.20] pp` | — *(1 QA/chart)* | `191` vs `13` | **`9.61e-42`** |
+| `synthetic_test` | `G2 DAPO v3 (30st)` vs `G1 SFT v3` | **+35.60 pp** | `[+31.20, +40.20] pp` | — *(1 QA/chart)* | `191` vs `13` | **`9.61e-42`** |
 | `synthetic_test` | `G2 DAPO v3 (30st)` vs `G1 HighRes Direct` | **+27.20 pp** | `[+22.40, +32.20] pp` | — *(1 QA/chart)* | `165` vs `29` | **`2.67e-24`** |
 
 ### Table 3: Per-Source Breakdown
@@ -64,7 +67,7 @@ Full per-sample `bbox_2d` audit (normalized against each sample's thumbnail dime
 
 1. **RL v3 Unblocked True Multi-Step Visual-Tool Learning (Massive Gain Over v2)**:
    - Unlike v2 (`lr=1e-5, G=4, B=8, 15 steps`, where ChartQA moved only `+1.2 pp, p=0.45`), unlocking `lr=1e-4, G=8, B=16` + `Pass@8` purification + relaxed SFT v3 delivered massive, highly significant RL gains in just 30 steps: **`+26.40 pp` on `chartqa_test` (`p=1.6e-27`)** and **`+35.60 pp` on `synthetic_test` (`p=9.6e-42`)**.
-   - On `synthetic_test`, RL discovered genuine **multi-turn tool composition**: `zoom_in → calculator` chaining surged from **`4.2% → 70.2%`** (`82.1%` accuracy on 351 chained trajectories; `100.0%` accuracy on 92 `zoom_only` trajectories), beating the matched High-Res Direct yardstick by **`+27.20 pp`** (`84.60%` vs `57.40%`) while saving **`-32.7%` visual tokens**.
+   - On `synthetic_test`, RL discovered genuine **multi-turn tool composition**: `zoom_in → calculator` chaining surged from **`4.2% → 70.2%`** (`82.1%` accuracy on 351 chained trajectories; `98.9%` accuracy on 93 `zoom_only` trajectories — the single miss is `syn_test_00133`, which zoomed but never called the calculator for a three-panel sum; `76.8%` on the 56 no-tool trajectories), beating the matched High-Res Direct yardstick by **`+27.20 pp`** (`84.60%` vs `57.40%`) while saving **`-32.7%` visual tokens**.
    - On **`synthetic_multi_subplot`**, the ideal VisTool behavior emerged cleanly: **`97.6%` accuracy** (`+36.5 pp` over High-Res Direct `61.1%`) with **focused panel crops (`mean_crop_area = 26.9%`)** and **`-54.0%` visual tokens (`805.3` vs `1750.0`)**.
 
 2. **Identified Reward Hacking — Crop-Area Expansion ("Large-Box Zoom Hacking")**:
@@ -77,11 +80,16 @@ Full per-sample `bbox_2d` audit (normalized against each sample's thumbnail dime
 
 ---
 
-## 4. Archived Artifacts
+## 4. Independent Re-check
+
+All numbers above were independently recomputed from the archived per-sample evaluation JSONs by `examples/vistool_trainer/verify_v3_results.py` (does not read this report, re-derives accuracy / tool rates / visual tokens / `bbox_2d` crop areas / per-source splits / McNemar exact tests / SFT early-stop / Pass@8 report). Full audit notes and the remaining caveats (single seed, step-29/30 metrics missing from the curve, `chartqa_test` sample skew toward `h_bar`, 30 steps covering only ~27% of the purified pool) are in `REVIEW_V3.md`.
+
+## 5. Archived Artifacts
 
 - **GitHub (`examples/vistool_trainer/results/v3/`)**:
   - `g1_sft_v3_metrics.json`, `g1_sft_highres_direct_v3_metrics.json`, `passk_filter_report.json`
-  - `rl_dapo_v3_s42_30step_curve.json`
+  - `rl_dapo_v3_s42_30step_curve.json` *(steps 1–28 recorded)*
+  - `REVIEW_V3.md` (independent re-check + caveats), `../../verify_v3_results.py` (reproducible audit script)
   - `benchmark_eval/g1_sft_highres_direct_v3_{chartqa,synthetic}_test.json`
   - `benchmark_eval/g1_sft_v3_agent_{chartqa_dev,chartqa_test,synthetic_test}.json`
   - `benchmark_eval/g2_sft_dapo_v3_step30_agent_{chartqa_test,synthetic_test}.json`

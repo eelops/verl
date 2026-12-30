@@ -29,6 +29,12 @@ Upgrades over v2 (``run_colab_v2_pipeline.py``):
    ``ROLLOUT_N=8``, ``TRAIN_BATCH_SIZE=16``, ``80-120`` steps, intermediate
    checkpoint merges, full response/tool-call/bbox audit logging, and clean
    schema- & prompt-scrubbed counterfactual ablations.
+
+Note on the archived run (see ``results/v3/RESULTS_V3.md``): the checkpoint
+reported there was produced with ``--rl-steps 30`` and with the
+``rl_mrdapo_v3`` stage omitted (i.e. stages up to ``rl_dapo_v3`` only).  The
+defaults below (``--rl-steps 80`` and an ``rl_mrdapo_v3`` stage in the default
+stage list) are intentionally kept for a future full-length / MR.DAPO run.
 """
 
 from __future__ import annotations
